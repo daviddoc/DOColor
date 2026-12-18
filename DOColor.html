@@ -303,12 +303,12 @@ const linToP3 = v => mul(M_SRGB_P3, v);
 /* Chroma máxima visible en sRGB o P3 para L y H */
 function maxChroma(L, H, space = 'srgb') {
   if (L <= 0 || L >= 1) return 0;
-  const ok = c => { let v = oklchToLin(L, c, H); if (space === 'p3') v = linToP3(v); return inGamut(v); };
+  const ok = c => { let v = oklchToLin(L, c, H); if (space === 'p3') v = linToP3(v); return inGamut(v, 0); };
   /* Barrido desde el gris hasta la primera salida: así se ignoran las
      "islas" que algunos tonos azules tienen a croma alta y poca luz. */
   let lo = 0, hi = 0.45;
-  for (let c = 0.03; c < 0.451; c += 0.03) { if (ok(c)) lo = c; else { hi = c; break; } }
-  for (let i = 0; i < 14; i++) { const mid = (lo + hi) / 2; if (ok(mid)) lo = mid; else hi = mid; }
+  for (let c = 0.005; c < 0.4501; c += 0.005) { if (ok(c)) lo = c; else { hi = c; break; } }
+  for (let i = 0; i < 12; i++) { const mid = (lo + hi) / 2; if (ok(mid)) lo = mid; else hi = mid; }
   return lo;
 }
 /* Reduce el croma hasta caber en sRGB; devuelve sRGB 0..1 */
@@ -751,12 +751,13 @@ function buildField() {
   const small = document.createElement('canvas'); small.width = sw; small.height = sh;
   const sctx = small.getContext('2d'), img = sctx.createImageData(sw, sh);
   for (let y = 0; y < sh; y++) {
-    const L = 1 - y / (sh - 1), mc = maxChroma(L, H);
+    const L = 1 - y / (sh - 1), mc = maxChroma(L, H), dC = sq ? mc / (sw - 1) : CMAX / (sw - 1);
+    if (mc <= 0) continue;
     for (let x = 0; x < sw; x++) {
-      const fx = x / (sw - 1), C = sq ? fx * mc : fx * CMAX;
-      if (C > mc + 1e-6) break;
-      const v = oklchToLin(L, C, H), i = (y * sw + x) * 4;
-      img.data[i] = to255(l2s(clamp(v[0], 0, 1))); img.data[i + 1] = to255(l2s(clamp(v[1], 0, 1))); img.data[i + 2] = to255(l2s(clamp(v[2], 0, 1))); img.data[i + 3] = 255;
+      const C = x * dC, al = clamp((mc - C) / dC + 1, 0, 1);
+      if (al <= 0) break;
+      const v = oklchToLin(L, Math.min(C, mc), H), i = (y * sw + x) * 4;
+      img.data[i] = to255(l2s(clamp(v[0], 0, 1))); img.data[i + 1] = to255(l2s(clamp(v[1], 0, 1))); img.data[i + 2] = to255(l2s(clamp(v[2], 0, 1))); img.data[i + 3] = Math.round(al * 255);
     }
   }
   sctx.putImageData(img, 0, 0);

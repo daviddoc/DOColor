@@ -53,12 +53,13 @@ function buildField() {
   const small = document.createElement('canvas'); small.width = sw; small.height = sh;
   const sctx = small.getContext('2d'), img = sctx.createImageData(sw, sh);
   for (let y = 0; y < sh; y++) {
-    const L = 1 - y / (sh - 1), mc = maxChroma(L, H);
+    const L = 1 - y / (sh - 1), mc = maxChroma(L, H), dC = sq ? mc / (sw - 1) : CMAX / (sw - 1);
+    if (mc <= 0) continue;
     for (let x = 0; x < sw; x++) {
-      const fx = x / (sw - 1), C = sq ? fx * mc : fx * CMAX;
-      if (C > mc + 1e-6) break;
-      const v = oklchToLin(L, C, H), i = (y * sw + x) * 4;
-      img.data[i] = to255(l2s(clamp(v[0], 0, 1))); img.data[i + 1] = to255(l2s(clamp(v[1], 0, 1))); img.data[i + 2] = to255(l2s(clamp(v[2], 0, 1))); img.data[i + 3] = 255;
+      const C = x * dC, al = clamp((mc - C) / dC + 1, 0, 1);
+      if (al <= 0) break;
+      const v = oklchToLin(L, Math.min(C, mc), H), i = (y * sw + x) * 4;
+      img.data[i] = to255(l2s(clamp(v[0], 0, 1))); img.data[i + 1] = to255(l2s(clamp(v[1], 0, 1))); img.data[i + 2] = to255(l2s(clamp(v[2], 0, 1))); img.data[i + 3] = Math.round(al * 255);
     }
   }
   sctx.putImageData(img, 0, 0);
