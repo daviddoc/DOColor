@@ -53,6 +53,11 @@ button{background:none;border:0;cursor:pointer;padding:0}
 .stage{padding:14px 16px;display:flex;flex-direction:column;gap:10px;min-height:0;min-width:0}
 .fieldwrap{flex:1;min-height:0;position:relative}
 #field{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair;touch-action:none;border-radius:var(--r)}
+.fl{position:absolute;font-size:12px;padding:2px 6px;background:#000a;color:#fff;border-radius:var(--r);pointer-events:none}
+.fl.t{left:8px;top:8px}.fl.b{left:8px;bottom:8px}.fl.r{right:8px;bottom:8px}
+.fseg{position:absolute;top:8px;right:8px;display:flex;gap:2px;padding:2px;background:#000a;border-radius:var(--r)}
+.fseg button{padding:3px 8px;font-size:12px;color:#ddd;border-radius:calc(var(--r) - 1px)}
+.fseg button[aria-pressed=true]{background:#fff;color:#000}
 .strip{height:18px;position:relative;border-radius:var(--r);touch-action:none;cursor:ew-resize;flex:none}
 .strip.alpha{height:12px;background:repeating-conic-gradient(#999 0 25%,#ddd 0 50%) 0 0/10px 10px}
 .strip canvas,.strip .tint{position:absolute;inset:0;width:100%;height:100%;border-radius:var(--r)}
@@ -206,7 +211,9 @@ body[data-view=picker]>*:not(#lpHost){display:none!important}
 
   <section class="stage" aria-label="Editor de color">
     <button class="mhex mo" id="mHex" aria-label="Copiar HEX"></button>
-    <div class="fieldwrap"><canvas id="field" aria-label="Luminosidad y croma"></canvas></div>
+    <div class="fieldwrap"><canvas id="field" aria-label="Luminosidad e intensidad del color" title="Arrastra: arriba es más claro y a la derecha más intenso. La línea discontinua marca el límite de las pantallas P3."></canvas>
+      <span class="fl t">Más claro</span><span class="fl b">Más oscuro</span><span class="fl r">Más intenso</span>
+      <div class="fseg" role="group" aria-label="Forma del campo"><button data-f="tri" aria-pressed="true" title="Muestra lo que cabe en sRGB y, con línea discontinua, en P3">Triángulo</button><button data-f="sq" aria-pressed="false" title="Estira cada fila hasta el color más intenso posible: todo el cuadrado es válido">Cuadrado</button></div></div>
     <div class="strip" id="hue" aria-label="Matiz"><canvas></canvas><div class="thumb"></div></div>
     <div class="strip alpha" id="alpha" aria-label="Opacidad"><div class="tint"></div><div class="thumb"></div></div>
     <div class="nums">
@@ -296,13 +303,12 @@ const linToP3 = v => mul(M_SRGB_P3, v);
 /* Chroma máxima visible en sRGB o P3 para L y H */
 function maxChroma(L, H, space = 'srgb') {
   if (L <= 0 || L >= 1) return 0;
+  const ok = c => { let v = oklchToLin(L, c, H); if (space === 'p3') v = linToP3(v); return inGamut(v); };
+  /* Barrido desde el gris hasta la primera salida: así se ignoran las
+     "islas" que algunos tonos azules tienen a croma alta y poca luz. */
   let lo = 0, hi = 0.45;
-  for (let i = 0; i < 18; i++) {
-    const mid = (lo + hi) / 2;
-    let v = oklchToLin(L, mid, H);
-    if (space === 'p3') v = linToP3(v);
-    if (inGamut(v)) lo = mid; else hi = mid;
-  }
+  for (let c = 0.03; c < 0.451; c += 0.03) { if (ok(c)) lo = c; else { hi = c; break; } }
+  for (let i = 0; i < 14; i++) { const mid = (lo + hi) / 2; if (ok(mid)) lo = mid; else hi = mid; }
   return lo;
 }
 /* Reduce el croma hasta caber en sRGB; devuelve sRGB 0..1 */
@@ -705,12 +711,12 @@ const el = (tag, attrs = {}, kids = []) => {
 };
 const S = {
   col: { L: 0.62, C: 0.17, H: 255, a: 1 }, pal: [], hist: [], locks: [],
-  surround: 'oscuro', view: 'editor', m: 'color', tab: 'Armonías', hmode: 'oklch',
+  surround: 'oscuro', view: 'editor', m: 'color', tab: 'Armonías', hmode: 'oklch', fmode: 'tri',
   bg: { L: 1, C: 0, H: 0, a: 1 }, grad: { type: 'linear', angle: 90, space: 'oklch', hue: 'shorter' }, gstops: null
 };
 const KEY = 'docolor.v1';
 function save() {
-  try { localStorage.setItem(KEY, JSON.stringify({ col: S.col, pal: S.pal, hist: S.hist, locks: S.locks, surround: S.surround, view: S.view, m: S.m, tab: S.tab, hmode: S.hmode, bg: S.bg, grad: S.grad })); } catch (e) { /* sin almacenamiento */ }
+  try { localStorage.setItem(KEY, JSON.stringify({ col: S.col, pal: S.pal, hist: S.hist, locks: S.locks, surround: S.surround, view: S.view, m: S.m, tab: S.tab, hmode: S.hmode, fmode: S.fmode, bg: S.bg, grad: S.grad })); } catch (e) { /* sin almacenamiento */ }
 }
 function load() {
   try { Object.assign(S, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { /* ignorar */ }
@@ -741,16 +747,16 @@ function buildField() {
   const cv = $('field'), dpr = window.devicePixelRatio || 1;
   const w = Math.max(60, Math.round(cv.clientWidth * dpr)), h = Math.max(60, Math.round(cv.clientHeight * dpr));
   cv.width = w; cv.height = h;
-  const sw = Math.ceil(w / 1.6), sh = Math.ceil(h / 1.6), H = S.col.H;
+  const sw = Math.ceil(w / 1.6), sh = Math.ceil(h / 1.6), H = S.col.H, sq = S.fmode === 'sq';
   const small = document.createElement('canvas'); small.width = sw; small.height = sh;
   const sctx = small.getContext('2d'), img = sctx.createImageData(sw, sh);
   for (let y = 0; y < sh; y++) {
-    const L = 1 - y / (sh - 1);
+    const L = 1 - y / (sh - 1), mc = maxChroma(L, H);
     for (let x = 0; x < sw; x++) {
-      const C = x / (sw - 1) * CMAX, v = oklchToLin(L, C, H), i = (y * sw + x) * 4;
-      if (inGamut(v, 0)) {
-        img.data[i] = to255(l2s(clamp(v[0], 0, 1))); img.data[i + 1] = to255(l2s(clamp(v[1], 0, 1))); img.data[i + 2] = to255(l2s(clamp(v[2], 0, 1))); img.data[i + 3] = 255;
-      }
+      const fx = x / (sw - 1), C = sq ? fx * mc : fx * CMAX;
+      if (C > mc + 1e-6) break;
+      const v = oklchToLin(L, C, H), i = (y * sw + x) * 4;
+      img.data[i] = to255(l2s(clamp(v[0], 0, 1))); img.data[i + 1] = to255(l2s(clamp(v[1], 0, 1))); img.data[i + 2] = to255(l2s(clamp(v[2], 0, 1))); img.data[i + 3] = 255;
     }
   }
   sctx.putImageData(img, 0, 0);
@@ -758,13 +764,15 @@ function buildField() {
   const b = base.getContext('2d');
   b.imageSmoothingQuality = 'high'; b.drawImage(small, 0, 0, w, h);
   const cs = getComputedStyle(document.body), mu = cs.getPropertyValue('--mu').trim() || '#999';
-  /* frontera P3 (discontinua) */
-  b.strokeStyle = mu; b.lineWidth = Math.max(1, dpr); b.setLineDash([4 * dpr, 4 * dpr]); b.beginPath();
-  for (let y = 1; y < h - 1; y += 2) {
-    const L = 1 - y / (h - 1), x = maxChroma(L, H, 'p3') / CMAX * (w - 1);
-    y === 1 ? b.moveTo(x, y) : b.lineTo(x, y);
+  /* frontera P3 (discontinua), solo en la vista de triángulo */
+  if (!sq) {
+    b.strokeStyle = mu; b.lineWidth = Math.max(1, dpr); b.setLineDash([4 * dpr, 4 * dpr]); b.beginPath();
+    for (let y = 1; y < h - 1; y += 2) {
+      const L = 1 - y / (h - 1), x = maxChroma(L, H, 'p3') / CMAX * (w - 1);
+      y === 1 ? b.moveTo(x, y) : b.lineTo(x, y);
+    }
+    b.stroke(); b.setLineDash([]);
   }
-  b.stroke(); b.setLineDash([]);
   fieldH = H;
 }
 function drawField() {
@@ -772,7 +780,7 @@ function drawField() {
   if (!base || fieldH !== S.col.H || base.width !== Math.round(cv.clientWidth * (window.devicePixelRatio || 1))) buildField();
   const ctx = cv.getContext('2d'), w = cv.width, h = cv.height, dpr = window.devicePixelRatio || 1;
   ctx.clearRect(0, 0, w, h); ctx.drawImage(base, 0, 0);
-  const x = clamp(S.col.C / CMAX, 0, 1) * (w - 1), y = (1 - S.col.L) * (h - 1);
+  const mcs = maxChroma(S.col.L, S.col.H), x = clamp(S.fmode === 'sq' ? (mcs > 0 ? S.col.C / mcs : 0) : S.col.C / CMAX, 0, 1) * (w - 1), y = (1 - S.col.L) * (h - 1);
   ctx.lineWidth = 2 * dpr; ctx.strokeStyle = '#000'; ctx.beginPath(); ctx.arc(x, y, 8 * dpr, 0, 7); ctx.stroke();
   ctx.lineWidth = 2 * dpr; ctx.strokeStyle = '#fff'; ctx.beginPath(); ctx.arc(x, y, 6.5 * dpr, 0, 7); ctx.stroke();
 }
@@ -787,9 +795,16 @@ function initControls() {
   const f = $('field');
   drag(f, e => {
     const r = f.getBoundingClientRect();
-    const L = clamp(1 - (e.clientY - r.top) / r.height, 0, 1), C0 = clamp((e.clientX - r.left) / r.width, 0, 1) * CMAX;
-    setColor({ ...S.col, L, C: Math.min(C0, maxChroma(L, S.col.H, 'p3')) });
+    const L = clamp(1 - (e.clientY - r.top) / r.height, 0, 1), fx = clamp((e.clientX - r.left) / r.width, 0, 1);
+    const C = S.fmode === 'sq' ? fx * maxChroma(L, S.col.H) : Math.min(fx * CMAX, maxChroma(L, S.col.H, 'p3'));
+    setColor({ ...S.col, L, C });
   });
+  const setF = m => {
+    S.fmode = m; base = null; drawField(); save();
+    document.querySelectorAll('.fseg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.f === m));
+  };
+  document.querySelectorAll('.fseg button').forEach(b => b.addEventListener('click', () => setF(b.dataset.f)));
+  setF(S.fmode === 'sq' ? 'sq' : 'tri');
   const hu = $('hue');
   drag(hu, e => { const r = hu.getBoundingClientRect(); setColor({ ...S.col, H: clamp((e.clientX - r.left) / r.width, 0, 0.9999) * 360 }); });
   const al = $('alpha');

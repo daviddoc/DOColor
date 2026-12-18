@@ -13,12 +13,12 @@ const el = (tag, attrs = {}, kids = []) => {
 };
 const S = {
   col: { L: 0.62, C: 0.17, H: 255, a: 1 }, pal: [], hist: [], locks: [],
-  surround: 'oscuro', view: 'editor', m: 'color', tab: 'Armonías', hmode: 'oklch',
+  surround: 'oscuro', view: 'editor', m: 'color', tab: 'Armonías', hmode: 'oklch', fmode: 'tri',
   bg: { L: 1, C: 0, H: 0, a: 1 }, grad: { type: 'linear', angle: 90, space: 'oklch', hue: 'shorter' }, gstops: null
 };
 const KEY = 'docolor.v1';
 function save() {
-  try { localStorage.setItem(KEY, JSON.stringify({ col: S.col, pal: S.pal, hist: S.hist, locks: S.locks, surround: S.surround, view: S.view, m: S.m, tab: S.tab, hmode: S.hmode, bg: S.bg, grad: S.grad })); } catch (e) { /* sin almacenamiento */ }
+  try { localStorage.setItem(KEY, JSON.stringify({ col: S.col, pal: S.pal, hist: S.hist, locks: S.locks, surround: S.surround, view: S.view, m: S.m, tab: S.tab, hmode: S.hmode, fmode: S.fmode, bg: S.bg, grad: S.grad })); } catch (e) { /* sin almacenamiento */ }
 }
 function load() {
   try { Object.assign(S, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { /* ignorar */ }
@@ -49,16 +49,16 @@ function buildField() {
   const cv = $('field'), dpr = window.devicePixelRatio || 1;
   const w = Math.max(60, Math.round(cv.clientWidth * dpr)), h = Math.max(60, Math.round(cv.clientHeight * dpr));
   cv.width = w; cv.height = h;
-  const sw = Math.ceil(w / 1.6), sh = Math.ceil(h / 1.6), H = S.col.H;
+  const sw = Math.ceil(w / 1.6), sh = Math.ceil(h / 1.6), H = S.col.H, sq = S.fmode === 'sq';
   const small = document.createElement('canvas'); small.width = sw; small.height = sh;
   const sctx = small.getContext('2d'), img = sctx.createImageData(sw, sh);
   for (let y = 0; y < sh; y++) {
-    const L = 1 - y / (sh - 1);
+    const L = 1 - y / (sh - 1), mc = maxChroma(L, H);
     for (let x = 0; x < sw; x++) {
-      const C = x / (sw - 1) * CMAX, v = oklchToLin(L, C, H), i = (y * sw + x) * 4;
-      if (inGamut(v, 0)) {
-        img.data[i] = to255(l2s(clamp(v[0], 0, 1))); img.data[i + 1] = to255(l2s(clamp(v[1], 0, 1))); img.data[i + 2] = to255(l2s(clamp(v[2], 0, 1))); img.data[i + 3] = 255;
-      }
+      const fx = x / (sw - 1), C = sq ? fx * mc : fx * CMAX;
+      if (C > mc + 1e-6) break;
+      const v = oklchToLin(L, C, H), i = (y * sw + x) * 4;
+      img.data[i] = to255(l2s(clamp(v[0], 0, 1))); img.data[i + 1] = to255(l2s(clamp(v[1], 0, 1))); img.data[i + 2] = to255(l2s(clamp(v[2], 0, 1))); img.data[i + 3] = 255;
     }
   }
   sctx.putImageData(img, 0, 0);
@@ -66,13 +66,15 @@ function buildField() {
   const b = base.getContext('2d');
   b.imageSmoothingQuality = 'high'; b.drawImage(small, 0, 0, w, h);
   const cs = getComputedStyle(document.body), mu = cs.getPropertyValue('--mu').trim() || '#999';
-  /* frontera P3 (discontinua) */
-  b.strokeStyle = mu; b.lineWidth = Math.max(1, dpr); b.setLineDash([4 * dpr, 4 * dpr]); b.beginPath();
-  for (let y = 1; y < h - 1; y += 2) {
-    const L = 1 - y / (h - 1), x = maxChroma(L, H, 'p3') / CMAX * (w - 1);
-    y === 1 ? b.moveTo(x, y) : b.lineTo(x, y);
+  /* frontera P3 (discontinua), solo en la vista de triángulo */
+  if (!sq) {
+    b.strokeStyle = mu; b.lineWidth = Math.max(1, dpr); b.setLineDash([4 * dpr, 4 * dpr]); b.beginPath();
+    for (let y = 1; y < h - 1; y += 2) {
+      const L = 1 - y / (h - 1), x = maxChroma(L, H, 'p3') / CMAX * (w - 1);
+      y === 1 ? b.moveTo(x, y) : b.lineTo(x, y);
+    }
+    b.stroke(); b.setLineDash([]);
   }
-  b.stroke(); b.setLineDash([]);
   fieldH = H;
 }
 function drawField() {
@@ -80,7 +82,7 @@ function drawField() {
   if (!base || fieldH !== S.col.H || base.width !== Math.round(cv.clientWidth * (window.devicePixelRatio || 1))) buildField();
   const ctx = cv.getContext('2d'), w = cv.width, h = cv.height, dpr = window.devicePixelRatio || 1;
   ctx.clearRect(0, 0, w, h); ctx.drawImage(base, 0, 0);
-  const x = clamp(S.col.C / CMAX, 0, 1) * (w - 1), y = (1 - S.col.L) * (h - 1);
+  const mcs = maxChroma(S.col.L, S.col.H), x = clamp(S.fmode === 'sq' ? (mcs > 0 ? S.col.C / mcs : 0) : S.col.C / CMAX, 0, 1) * (w - 1), y = (1 - S.col.L) * (h - 1);
   ctx.lineWidth = 2 * dpr; ctx.strokeStyle = '#000'; ctx.beginPath(); ctx.arc(x, y, 8 * dpr, 0, 7); ctx.stroke();
   ctx.lineWidth = 2 * dpr; ctx.strokeStyle = '#fff'; ctx.beginPath(); ctx.arc(x, y, 6.5 * dpr, 0, 7); ctx.stroke();
 }
@@ -95,9 +97,16 @@ function initControls() {
   const f = $('field');
   drag(f, e => {
     const r = f.getBoundingClientRect();
-    const L = clamp(1 - (e.clientY - r.top) / r.height, 0, 1), C0 = clamp((e.clientX - r.left) / r.width, 0, 1) * CMAX;
-    setColor({ ...S.col, L, C: Math.min(C0, maxChroma(L, S.col.H, 'p3')) });
+    const L = clamp(1 - (e.clientY - r.top) / r.height, 0, 1), fx = clamp((e.clientX - r.left) / r.width, 0, 1);
+    const C = S.fmode === 'sq' ? fx * maxChroma(L, S.col.H) : Math.min(fx * CMAX, maxChroma(L, S.col.H, 'p3'));
+    setColor({ ...S.col, L, C });
   });
+  const setF = m => {
+    S.fmode = m; base = null; drawField(); save();
+    document.querySelectorAll('.fseg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.f === m));
+  };
+  document.querySelectorAll('.fseg button').forEach(b => b.addEventListener('click', () => setF(b.dataset.f)));
+  setF(S.fmode === 'sq' ? 'sq' : 'tri');
   const hu = $('hue');
   drag(hu, e => { const r = hu.getBoundingClientRect(); setColor({ ...S.col, H: clamp((e.clientX - r.left) / r.width, 0, 0.9999) * 360 }); });
   const al = $('alpha');

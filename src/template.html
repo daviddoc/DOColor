@@ -38,7 +38,9 @@
 
   <section class="stage" aria-label="Editor de color">
     <button class="mhex mo" id="mHex" aria-label="Copiar HEX"></button>
-    <div class="fieldwrap"><canvas id="field" aria-label="Luminosidad y croma"></canvas></div>
+    <div class="fieldwrap"><canvas id="field" aria-label="Luminosidad e intensidad del color" title="Arrastra: arriba es más claro y a la derecha más intenso. La línea discontinua marca el límite de las pantallas P3."></canvas>
+      <span class="fl t">Más claro</span><span class="fl b">Más oscuro</span><span class="fl r">Más intenso</span>
+      <div class="fseg" role="group" aria-label="Forma del campo"><button data-f="tri" aria-pressed="true" title="Muestra lo que cabe en sRGB y, con línea discontinua, en P3">Triángulo</button><button data-f="sq" aria-pressed="false" title="Estira cada fila hasta el color más intenso posible: todo el cuadrado es válido">Cuadrado</button></div></div>
     <div class="strip" id="hue" aria-label="Matiz"><canvas></canvas><div class="thumb"></div></div>
     <div class="strip alpha" id="alpha" aria-label="Opacidad"><div class="tint"></div><div class="thumb"></div></div>
     <div class="nums">

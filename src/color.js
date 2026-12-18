@@ -49,13 +49,12 @@ const linToP3 = v => mul(M_SRGB_P3, v);
 /* Chroma máxima visible en sRGB o P3 para L y H */
 function maxChroma(L, H, space = 'srgb') {
   if (L <= 0 || L >= 1) return 0;
+  const ok = c => { let v = oklchToLin(L, c, H); if (space === 'p3') v = linToP3(v); return inGamut(v); };
+  /* Barrido desde el gris hasta la primera salida: así se ignoran las
+     "islas" que algunos tonos azules tienen a croma alta y poca luz. */
   let lo = 0, hi = 0.45;
-  for (let i = 0; i < 18; i++) {
-    const mid = (lo + hi) / 2;
-    let v = oklchToLin(L, mid, H);
-    if (space === 'p3') v = linToP3(v);
-    if (inGamut(v)) lo = mid; else hi = mid;
-  }
+  for (let c = 0.03; c < 0.451; c += 0.03) { if (ok(c)) lo = c; else { hi = c; break; } }
+  for (let i = 0; i < 14; i++) { const mid = (lo + hi) / 2; if (ok(mid)) lo = mid; else hi = mid; }
   return lo;
 }
 /* Reduce el croma hasta caber en sRGB; devuelve sRGB 0..1 */
