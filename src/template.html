@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#2b2b2b">
+<link rel="icon" href="data:image/svg+xml,ICONDATA">
+<title>DOColor</title>
+<style>
+/*CSS*/
+</style>
+</head>
+<body data-view="editor" data-surround="oscuro">
+<header class="bar">
+  <div class="brand">DO<i>Color</i></div>
+  <nav class="views" aria-label="Vista">
+    <button id="vEditor" aria-pressed="true">Editor</button>
+    <button id="vQuick" aria-pressed="false">Cuentagotas</button>
+  </nav>
+  <div class="sp"></div>
+  <div class="surr" role="group" aria-label="Fondo de la interfaz"><span>Fondo</span>
+    <button data-s="oscuro" style="background:#2b2b2b" aria-label="Oscuro" aria-pressed="true"></button>
+    <button data-s="medio" style="background:#7a7a7a" aria-label="Gris medio" aria-pressed="false"></button>
+    <button data-s="claro" style="background:#dcdcdc" aria-label="Claro" aria-pressed="false"></button>
+  </div>
+  <button class="btn main" id="pickTop">Tomar de la pantalla</button>
+</header>
+
+<main id="editor">
+  <aside class="palette" aria-label="Paleta">
+    <div class="phead"><b>Paleta</b>
+      <button class="btn sm" id="pAdd" title="Añadir el color actual">Añadir</button>
+      <button class="btn sm" id="pGen" title="Generar paleta (Espacio)">Generar</button>
+    </div>
+    <div class="bands" id="bands"></div>
+    <div class="pfoot"><button class="btn sm" id="pClear">Vaciar</button><button class="btn sm" id="pCopy">Copiar HEX</button></div>
+  </aside>
+
+  <section class="stage" aria-label="Editor de color">
+    <button class="mhex mo" id="mHex" aria-label="Copiar HEX"></button>
+    <div class="fieldwrap"><canvas id="field" aria-label="Luminosidad y croma"></canvas></div>
+    <div class="strip" id="hue" aria-label="Matiz"><canvas></canvas><div class="thumb"></div></div>
+    <div class="strip alpha" id="alpha" aria-label="Opacidad"><div class="tint"></div><div class="thumb"></div></div>
+    <div class="nums">
+      <label>Luminosidad <input type="number" id="nL" min="0" max="100" step="0.5"></label>
+      <label>Croma <input type="number" id="nC" min="0" max="0.4" step="0.005"></label>
+      <label>Matiz <input type="number" id="nH" min="0" max="360" step="1"></label>
+      <span class="badge" id="gamut"></span>
+    </div>
+    <button class="btn mo" id="mImg">Tomar de una imagen o de la cámara</button>
+  </section>
+
+  <section class="values" aria-label="Valores">
+    <div class="swatch"><button class="big" id="bigHex"></button><div class="sub" id="bigSub"></div></div>
+    <div class="entry"><input type="text" id="entry" placeholder="Escribe o pega un color" aria-label="Color"><button class="btn sm" id="entryOk">Aplicar</button></div>
+    <div class="rows" id="rows"></div>
+  </section>
+
+  <section class="lab" aria-label="Herramientas">
+    <div class="tabs" role="tablist" id="tabs"></div>
+    <div class="panel" id="panel" role="tabpanel"></div>
+  </section>
+</main>
+
+<main id="quick" aria-label="Cuentagotas rápido">
+  <div class="swatch"><button class="big" id="qHex"></button><div class="sub" id="qSub"></div></div>
+  <div class="pickrow"><button class="btn main" id="qPick">Tomar de la pantalla</button><button class="btn" id="qEditor">Abrir en el editor</button></div>
+  <div class="rows" id="qRows"></div>
+  <div class="hist" id="hist" aria-label="Últimos colores"></div>
+</main>
+<nav class="mnav" id="mnav" aria-label="Secciones">
+  <button data-m="color" aria-pressed="true">Color</button>
+  <button data-m="valores" aria-pressed="false">Valores</button>
+  <button data-m="paleta" aria-pressed="false">Paleta</button>
+  <button data-m="herr" aria-pressed="false">Herramientas</button>
+</nav>
+<div class="lp-host" id="lpHost" hidden></div>
+<div class="toast" id="toast" role="status"></div>
+<script>
+/*JS*/
+</script>
+</body>
+</html>
