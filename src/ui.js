@@ -69,6 +69,15 @@ function buildField() {
   const cs = getComputedStyle(document.body), mu = cs.getPropertyValue('--mu').trim() || '#999';
   /* frontera P3 (discontinua), solo en la vista de triángulo */
   if (!sq) {
+    const pc = document.createElement('canvas'), ps = Math.max(5, Math.round(5 * dpr)); pc.width = pc.height = ps;
+    const pt = pc.getContext('2d'); pt.strokeStyle = mu; pt.globalAlpha = 0.7; pt.lineWidth = Math.max(1, dpr * 0.8);
+    pt.beginPath(); pt.moveTo(-1, ps + 1); pt.lineTo(ps + 1, -1); pt.moveTo(-1, 1); pt.lineTo(1, -1); pt.moveTo(ps - 1, ps + 1); pt.lineTo(ps + 1, ps - 1); pt.stroke();
+    const ys = [], xp = [], xs = [];
+    for (let y = 1; y < h - 1; y += 2) { const L = 1 - y / (h - 1); ys.push(y); xp.push(maxChroma(L, H, 'p3') / CMAX * (w - 1)); xs.push(maxChroma(L, H) / CMAX * (w - 1)); }
+    b.save(); b.beginPath();
+    ys.forEach((y, i) => i ? b.lineTo(xp[i], y) : b.moveTo(xp[i], y));
+    for (let i = ys.length - 1; i >= 0; i--) b.lineTo(xs[i], ys[i]);
+    b.closePath(); b.fillStyle = b.createPattern(pc, 'repeat'); b.fill(); b.restore();
     b.strokeStyle = mu; b.lineWidth = Math.max(1, dpr); b.setLineDash([4 * dpr, 4 * dpr]); b.beginPath();
     for (let y = 1; y < h - 1; y += 2) {
       const L = 1 - y / (h - 1), x = maxChroma(L, H, 'p3') / CMAX * (w - 1);
@@ -105,6 +114,7 @@ function initControls() {
   const setF = m => {
     S.fmode = m; base = null; drawField(); save();
     document.querySelectorAll('.fseg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.f === m));
+    $('fKey').style.visibility = m === 'sq' ? 'hidden' : 'visible';
   };
   document.querySelectorAll('.fseg button').forEach(b => b.addEventListener('click', () => setF(b.dataset.f)));
   setF(S.fmode === 'sq' ? 'sq' : 'tri');

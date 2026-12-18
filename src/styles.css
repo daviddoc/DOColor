@@ -41,13 +41,19 @@ button{background:none;border:0;cursor:pointer;padding:0}
 .pfoot{padding:8px 10px;display:flex;gap:6px;flex-wrap:wrap;border-top:1px solid var(--line)}
 .empty{padding:14px 10px;color:var(--mu)}
 .stage{padding:14px 16px;display:flex;flex-direction:column;gap:10px;min-height:0;min-width:0}
-.fieldwrap{flex:1;min-height:0;position:relative}
+.fieldwrap{flex:1;min-height:0}
 #field{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair;touch-action:none;border-radius:var(--r)}
-.fl{position:absolute;font-size:12px;padding:2px 6px;background:#000a;color:#fff;border-radius:var(--r);pointer-events:none}
-.fl.t{left:8px;top:8px}.fl.b{left:8px;bottom:8px}.fl.r{right:8px;bottom:8px}
-.fseg{position:absolute;top:8px;right:8px;display:flex;gap:2px;padding:2px;background:#000a;border-radius:var(--r)}
-.fseg button{padding:3px 8px;font-size:12px;color:#ddd;border-radius:calc(var(--r) - 1px)}
-.fseg button[aria-pressed=true]{background:#fff;color:#000}
+.fieldwrap{display:flex;flex-direction:column;gap:6px}
+.ftop{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:26px}
+.fkey{display:flex;align-items:center;gap:6px;color:var(--mu);font-size:12px}
+.fkey i{width:16px;height:12px;border:1px dashed var(--mu);border-radius:2px;background:repeating-linear-gradient(135deg,var(--mu) 0 1px,transparent 1px 5px);opacity:.8}
+.fseg{display:flex;gap:2px;padding:2px;background:var(--raise);border-radius:var(--r)}
+.fseg button{padding:3px 9px;font-size:12px;color:var(--mu);border-radius:calc(var(--r) - 1px)}
+.fseg button[aria-pressed=true]{background:var(--tx);color:var(--bg)}
+.fbody{flex:1;min-height:0;display:flex;gap:6px}
+.fy{display:flex;justify-content:space-between;writing-mode:vertical-rl;transform:rotate(180deg);color:var(--mu);font-size:12px;padding:2px 0;white-space:nowrap;gap:10px;overflow:hidden}
+.fcv{flex:1;min-width:0;position:relative}
+.fx{display:flex;justify-content:space-between;color:var(--mu);font-size:12px;padding-left:20px}
 .strip{height:18px;position:relative;border-radius:var(--r);touch-action:none;cursor:ew-resize;flex:none}
 .strip.alpha{height:12px;background:repeating-conic-gradient(#999 0 25%,#ddd 0 50%) 0 0/10px 10px}
 .strip canvas,.strip .tint{position:absolute;inset:0;width:100%;height:100%;border-radius:var(--r)}
