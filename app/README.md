@@ -17,7 +17,8 @@ Controles de la lupa: clic o Intro eligen; flechas mueven 1 píxel (Mayús, 10);
 |---|---|
 | Windows | crate `xcap`, un monitor cada vez (píxeles físicos) |
 | Linux, X11 | lectura directa de la pantalla (protocolo X, Rust puro), sin programas externos |
-| Linux, Wayland | portal del escritorio (`org.freedesktop.portal.Screenshot`); la app se registra con su identificador (`es.doc.docolor`) para que el sistema recuerde el permiso. Escritorio completo recortado por monitor |
+| Linux, Plasma (Wayland) | interfaz de capturas de KWin (`org.kde.KWin.ScreenShot2`, píxeles por una tubería), como hace DOCapture. KWin solo la concede si el `.desktop` de la app declara `X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2`; la app lo escribe al arrancar |
+| Linux, otros Wayland (o si KWin la rechaza) | portal del escritorio (`org.freedesktop.portal.Screenshot`); la app se registra con su identificador (`es.doc.docolor`) para que el sistema recuerde el permiso. Escritorio completo recortado por monitor |
 | Último recurso | `spectacle`, `grim`, `gnome-screenshot` o `scrot` si existieran; no son necesarios |
 
 ## Ventana pequeña y atajos
@@ -39,7 +40,8 @@ Controles de la lupa: clic o Intro eligen; flechas mueven 1 píxel (Mayús, 10);
 - Linux, X11 (servidor virtual): compilado y probado de extremo a extremo. Con un fondo conocido, el clic en la lupa dejó el color exacto en el portapapeles.
 - Linux, X11 (servidor virtual): la captura funciona con `PATH` vacío, es decir, sin ninguna herramienta externa; clic en la lupa → color exacto.
 - Linux, Wayland (weston con dos salidas y un portal simulado por D-Bus, sin herramientas en el `PATH`): una lupa a pantalla completa en cada salida (`xdg_toplevel.set_fullscreen` a cada `wl_output`), y el clic en cada una devuelve el color de su pantalla. La bandeja se crea y el `.desktop` se escribe.
-- Linux, Plasma real con el portal de KDE: sin probar (la primera vez el sistema puede pedir permiso; el recorte por monitor tiene pruebas unitarias).
+- Linux, Wayland con un KWin simulado por D-Bus (misma interfaz y formato de píxeles que usa DOCapture): la captura por tubería se decodifica bien y el clic devuelve el color de la segunda pantalla.
+- Linux, Plasma real (autorización de KWin y portal de KDE): sin probar (la primera vez el sistema puede pedir permiso; el recorte por monitor tiene pruebas unitarias).
 - Windows: sin compilar ni probar (no había objetivo de Windows en el entorno de desarrollo). La captura usa la API documentada de `xcap 0.7.1`.
 - Con monitores de escalas distintas, el recorte de la captura asume una escala común: puede necesitar ajuste.
 

@@ -77,7 +77,8 @@ fn split_by_monitors(iw: u32, ih: u32, mons: &[[i32; 4]]) -> Vec<Shot> {
 
 /// Captura del escritorio completo en Linux, sin depender de ningún programa externo:
 /// - X11: lectura directa de la pantalla raíz (protocolo X, crate x11rb en Rust puro).
-/// - Wayland: portal del escritorio (API estándar; la primera vez el sistema puede pedir permiso).
+/// - Wayland: en Plasma, la interfaz de capturas de KWin (sin diálogos si la app está autorizada);
+///   en otros escritorios, el portal del escritorio (la primera vez el sistema puede pedir permiso).
 /// - Si ambos fallan, como último recurso, herramientas que haya instaladas (spectacle, grim…).
 #[cfg(target_os = "linux")]
 async fn capture_linux_png() -> Result<Vec<u8>, String> {
@@ -87,6 +88,12 @@ async fn capture_linux_png() -> Result<Vec<u8>, String> {
             Ok(Ok(p)) => return Ok(p),
             Ok(Err(e)) => errores.push(format!("X11: {e}")),
             Err(e) => errores.push(format!("X11: {e}")),
+        }
+    }
+    if crate::on_wayland() {
+        match capture_kwin().await {
+            Ok(p) => return Ok(p),
+            Err(e) => errores.push(format!("KWin: {e}")),
         }
     }
     match capture_portal().await {
@@ -120,17 +127,96 @@ fn capture_x11() -> Result<Vec<u8>, String> {
     for px in reply.data[..w * h * 4].chunks_exact(4) {
         rgb.extend_from_slice(&[px[2], px[1], px[0]]);
     }
+    encode_png(w as u32, h as u32, &rgb)
+}
+
+/// PNG de 8 bits RGB, con compresión rápida (la captura se usa al instante).
+#[cfg(target_os = "linux")]
+fn encode_png(w: u32, h: u32, rgb: &[u8]) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     {
-        let mut enc = png::Encoder::new(&mut out, w as u32, h as u32);
+        let mut enc = png::Encoder::new(&mut out, w, h);
         enc.set_color(png::ColorType::Rgb);
         enc.set_depth(png::BitDepth::Eight);
         enc.set_compression(png::Compression::Fast);
         enc.set_filter(png::Filter::NoFilter);
         let mut wr = enc.write_header().map_err(|e| e.to_string())?;
-        wr.write_image_data(&rgb).map_err(|e| e.to_string())?;
+        wr.write_image_data(rgb).map_err(|e| e.to_string())?;
     }
     Ok(out)
+}
+
+/// KWin (Plasma): interfaz org.kde.KWin.ScreenShot2. Devuelve los píxeles en bruto por una tubería.
+/// KWin solo la concede a las aplicaciones cuyo archivo .desktop declare
+/// X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2 (lo crea la propia app al arrancar).
+#[cfg(target_os = "linux")]
+async fn capture_kwin() -> Result<Vec<u8>, String> {
+    use std::collections::HashMap;
+    use std::io::Read;
+    use std::os::fd::AsFd;
+    use std::os::unix::net::UnixStream;
+    use zbus::zvariant::{Fd, OwnedValue, Value};
+
+    fn num(m: &HashMap<String, OwnedValue>, k: &str) -> Option<u32> {
+        let v = m.get(k)?.try_clone().ok()?;
+        u32::try_from(&*v).ok().or_else(|| i32::try_from(&*v).ok().and_then(|n| u32::try_from(n).ok()))
+    }
+
+    let (rd, wr) = UnixStream::pair().map_err(|e| e.to_string())?;
+    let reader = std::thread::spawn(move || {
+        let mut rd = rd;
+        let mut v = Vec::new();
+        rd.read_to_end(&mut v).map(|_| v)
+    });
+    let conn = zbus::Connection::session().await.map_err(|e| e.to_string())?;
+    let mut opts: HashMap<&str, Value> = HashMap::new();
+    opts.insert("include-cursor", Value::from(false));
+    opts.insert("native-resolution", Value::from(true));
+    let body = (opts, Fd::from(wr.as_fd()));
+    let call = conn.call_method(
+        Some("org.kde.KWin.ScreenShot2"),
+        "/org/kde/KWin/ScreenShot2",
+        Some("org.kde.KWin.ScreenShot2"),
+        "CaptureWorkspace",
+        &body,
+    );
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(15), call)
+        .await
+        .map_err(|_| "KWin no respondió".to_string())?
+        .map_err(|e| e.to_string())?;
+    drop(wr); // cerrar nuestro extremo para que la lectura termine cuando KWin acabe
+    let info: HashMap<String, OwnedValue> = reply.body().deserialize().map_err(|e| e.to_string())?;
+    let (w, h, stride, fmt) = (
+        num(&info, "width").unwrap_or(0) as usize,
+        num(&info, "height").unwrap_or(0) as usize,
+        num(&info, "stride").unwrap_or(0) as usize,
+        num(&info, "format").unwrap_or(0),
+    );
+    let tipo_ok = info.get("type").and_then(|v| String::try_from(v.try_clone().ok()?).ok()).as_deref() == Some("raw");
+    if !tipo_ok || w == 0 || h == 0 || w > 32768 || h > 32768 || stride < w * 3 || stride * h > 256 << 20 {
+        return Err("formato de pantalla no compatible".into());
+    }
+    let data = tauri::async_runtime::spawn_blocking(move || reader.join())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|_| "fallo al leer la captura".to_string())?
+        .map_err(|e| e.to_string())?;
+    if data.len() < stride * h {
+        return Err("respuesta incompleta de KWin".into());
+    }
+    // Formatos de QImage: 4 RGB32, 5 ARGB32, 6 ARGB32_Premultiplied (bytes B,G,R,A);
+    // 16/17/18 RGBX/RGBA8888 (R,G,B,A); 13 RGB888; 29 BGR888
+    let mut rgb = Vec::with_capacity(w * h * 3);
+    for row in data[..stride * h].chunks_exact(stride) {
+        match fmt {
+            4 | 5 | 6 => row[..w * 4].chunks_exact(4).for_each(|p| rgb.extend_from_slice(&[p[2], p[1], p[0]])),
+            16 | 17 | 18 => row[..w * 4].chunks_exact(4).for_each(|p| rgb.extend_from_slice(&[p[0], p[1], p[2]])),
+            13 => rgb.extend_from_slice(&row[..w * 3]),
+            29 => row[..w * 3].chunks_exact(3).for_each(|p| rgb.extend_from_slice(&[p[2], p[1], p[0]])),
+            _ => return Err(format!("formato de píxel {fmt} no admitido")),
+        }
+    }
+    encode_png(w as u32, h as u32, &rgb)
 }
 
 /// Portal del escritorio (org.freedesktop.portal.Screenshot), sin diálogo propio.
