@@ -168,19 +168,23 @@ if (location.hash === '#cuentagotas') { S.view = 'quick'; document.body.dataset.
 document.body.dataset.m = S.m || 'color';
 document.querySelectorAll('#mnav button').forEach(b => b.setAttribute('aria-pressed', b.dataset.m === document.body.dataset.m));
 initControls(); applyMobile(); renderHist(); setColor(S.col);
-/* Puente con la app de escritorio (Tauri). Ventanas: main, quick (cuentagotas pequeño) y picker (lupa a pantalla completa) */
+/* Puente con la app de escritorio (Tauri). Ventanas: main, quick (cuentagotas pequeño) y pickerN (una lupa a pantalla completa por monitor) */
 (function () {
   const T = window.__TAURI__;
   if (!T) return;
   let label = 'main';
   try { label = T.window.getCurrentWindow().label; } catch (e) { /* fuera de Tauri */ }
-  if (label === 'picker') {
+  if (label.startsWith('picker')) {
     document.body.dataset.view = 'picker';
+    /* Con varias pantallas hay una ventana por monitor: el puntero que entra en una le da el foco */
+    const w = T.window.getCurrentWindow();
+    document.documentElement.addEventListener('pointerenter', () => { w.setFocus().catch(() => {}); });
     (async () => {
       let hex = null;
       try {
-        const buf = await T.core.invoke('picker_image');
-        const bmp = await createImageBitmap(new Blob([buf], { type: 'image/png' }));
+        const [x, y, cw, ch] = await T.core.invoke('picker_info', { label });
+        const buf = await T.core.invoke('picker_image', { label });
+        const bmp = await createImageBitmap(new Blob([buf], { type: 'image/png' }), x, y, cw, ch);
         hex = await runLoupe(bmp, $('lpHost'));
       } catch (e) { /* se cancela */ }
       await T.core.invoke('picker_done', { hex });

@@ -7,16 +7,16 @@ El front es `dist/index.html`, el mismo `DOColor.html` de un solo archivo. Se re
 No se usa ningún selector nativo. El flujo es:
 
 1. Se ocultan las ventanas de DOColor y se espera 350 ms a que el sistema las retire.
-2. Se captura el monitor donde está el cursor (`src/capture.rs`).
-3. Se abre una ventana sin bordes a pantalla completa (`picker`) con esa imagen congelada y la lupa.
+2. Se capturan **todas** las pantallas conectadas (`src/capture.rs`).
+3. Se abre una ventana sin bordes a pantalla completa en cada monitor (`picker0`, `picker1`…) con su imagen congelada y la lupa. Vale el primer clic en cualquiera; el puntero que entra en una ventana le da el foco.
 4. El HEX elegido se copia al portapapeles si lo pediste desde la ventana pequeña, se emite el evento `picked` a las demás ventanas y vuelven a mostrarse.
 
 Controles de la lupa: clic o Intro eligen; flechas mueven 1 píxel (Mayús, 10); rueda o `+`/`-` cambian el zoom (de 5×5 a 45×45 píxeles); Esc o clic derecho cancelan.
 
 | Sistema | Captura |
 |---|---|
-| Windows | crate `xcap` (píxeles físicos del monitor bajo el cursor) |
-| Linux | `spectacle`, `grim`, `gnome-screenshot` o `scrot` (el primero que exista); si ninguno, el portal del escritorio |
+| Windows | crate `xcap`, un monitor cada vez (píxeles físicos) |
+| Linux | captura del escritorio completo con `spectacle -f`, `grim`, `gnome-screenshot` o `scrot` (el primero que exista; si ninguno, el portal) y recorte por monitor. La escala se deduce de la imagen |
 
 ## Ventana pequeña y atajos
 
@@ -26,12 +26,19 @@ Controles de la lupa: clic o Intro eligen; flechas mueven 1 píxel (Mayús, 10);
 - `docolor --quick` abre la ventana pequeña sin capturar. Sin argumentos se abre el editor completo.
 - Hay una sola instancia: si ya está abierta, los argumentos se envían a la que corre.
 
+## Bandeja del sistema, icono y menú de aplicaciones
+
+- Icono en la bandeja (solo el cuentagotas, trazo blanco) con menú: abrir el editor, tomar color de la pantalla, cuentagotas rápido y salir. Con la bandeja activa, cerrar una ventana solo la oculta.
+- En Linux la bandeja necesita `libayatana-appindicator3-1`. Si falta, la app arranca igual sin bandeja y lo avisa por la terminal; cerrar la ventana entonces la cierra.
+- En Linux, al arrancar crea `~/.local/share/applications/docolor.desktop` (acciones «Tomar color» y «Cuentagotas rápido») y el icono en `~/.local/share/icons`. Si mueves el binario, se reescribe con la nueva ruta. En Wayland el panel y la barra de tareas muestran el icono gracias a ese archivo.
+
 ## Estado de la verificación
 
 - Linux, X11 (servidor virtual): compilado y probado de extremo a extremo. Con un fondo conocido, el clic en la lupa dejó el color exacto en el portapapeles.
-- Linux, Wayland/Plasma con `spectacle`: sin probar.
+- Linux, Wayland (weston con dos salidas, con un `spectacle` simulado): una lupa a pantalla completa en cada salida (`xdg_toplevel.set_fullscreen` a cada `wl_output`), y el clic en cada una devuelve el color de su pantalla. La bandeja se crea y el `.desktop` se escribe.
+- Linux, Plasma real con `spectacle -f`: sin probar (el recorte por monitor tiene pruebas unitarias).
 - Windows: sin compilar ni probar (no había objetivo de Windows en el entorno de desarrollo). La captura usa la API documentada de `xcap 0.7.1`.
-- En varios monitores con escalas distintas, el posicionamiento de la ventana de la lupa puede necesitar ajuste.
+- Con monitores de escalas distintas, el recorte de la captura asume una escala común: puede necesitar ajuste.
 
 ## Requisitos para compilar (no se ha empaquetado nada)
 
