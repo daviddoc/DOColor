@@ -6,6 +6,7 @@
   "build": { "frontendDist": "../dist" },
   "app": {
     "withGlobalTauri": true,
+    "enableGTKAppId": true,
     "windows": [
       {
         "label": "main",

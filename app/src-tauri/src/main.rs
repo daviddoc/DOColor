@@ -352,7 +352,7 @@ fn build_tray(app: &tauri::App) -> bool {
     }
 }
 
-/// Linux: da de alta la app en el menú (archivo docolor.desktop —el app_id de Wayland es «docolor»— e icono) si no lo está o si ha cambiado
+/// Linux: da de alta la app en el menú (archivo es.doc.docolor.desktop —igual que el app_id de Wayland— e icono) si no lo está o si ha cambiado
 /// de sitio. Así el panel y la barra de tareas muestran el icono incluso con el binario suelto.
 #[cfg(target_os = "linux")]
 fn ensure_desktop_entry() {
@@ -371,10 +371,10 @@ fn ensure_desktop_entry() {
     }
     let exe = exe.to_string_lossy().replace('%', "%%");
     let entry = format!(
-        "[Desktop Entry]\nType=Application\nName=DOColor\nComment=Cuentagotas y editor de color\nExec=\"{exe}\"\nIcon=es.doc.docolor\nTerminal=false\nCategories=Graphics;Utility;\nStartupWMClass=docolor\nActions=Pick;Quick;\n\n[Desktop Action Pick]\nName=Tomar color de la pantalla\nExec=\"{exe}\" --pick\n\n[Desktop Action Quick]\nName=Cuentagotas rápido\nExec=\"{exe}\" --quick\n"
+        "[Desktop Entry]\nType=Application\nName=DOColor\nComment=Cuentagotas y editor de color\nExec=\"{exe}\"\nIcon=es.doc.docolor\nTerminal=false\nCategories=Graphics;Utility;\nStartupWMClass=es.doc.docolor\nActions=Pick;Quick;\n\n[Desktop Action Pick]\nName=Tomar color de la pantalla\nExec=\"{exe}\" --pick\n\n[Desktop Action Quick]\nName=Cuentagotas rápido\nExec=\"{exe}\" --quick\n"
     );
     let apps = data.join("applications");
-    let file = apps.join("docolor.desktop");
+    let file = apps.join("es.doc.docolor.desktop");
     if std::fs::read_to_string(&file).map(|c| c != entry).unwrap_or(true) {
         let _ = std::fs::create_dir_all(&apps);
         let _ = std::fs::write(&file, entry);

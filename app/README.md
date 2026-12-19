@@ -16,7 +16,9 @@ Controles de la lupa: clic o Intro eligen; flechas mueven 1 píxel (Mayús, 10);
 | Sistema | Captura |
 |---|---|
 | Windows | crate `xcap`, un monitor cada vez (píxeles físicos) |
-| Linux | captura del escritorio completo con `spectacle -f`, `grim`, `gnome-screenshot` o `scrot` (el primero que exista; si ninguno, el portal) y recorte por monitor. La escala se deduce de la imagen |
+| Linux, X11 | lectura directa de la pantalla (protocolo X, Rust puro), sin programas externos |
+| Linux, Wayland | portal del escritorio (`org.freedesktop.portal.Screenshot`); la app se registra con su identificador (`es.doc.docolor`) para que el sistema recuerde el permiso. Escritorio completo recortado por monitor |
+| Último recurso | `spectacle`, `grim`, `gnome-screenshot` o `scrot` si existieran; no son necesarios |
 
 ## Ventana pequeña y atajos
 
@@ -30,13 +32,14 @@ Controles de la lupa: clic o Intro eligen; flechas mueven 1 píxel (Mayús, 10);
 
 - Icono en la bandeja (solo el cuentagotas, trazo blanco) con menú: abrir el editor, tomar color de la pantalla, cuentagotas rápido y salir. Con la bandeja activa, cerrar una ventana solo la oculta.
 - En Linux la bandeja necesita `libayatana-appindicator3-1`. Si falta, la app arranca igual sin bandeja y lo avisa por la terminal; cerrar la ventana entonces la cierra.
-- En Linux, al arrancar crea `~/.local/share/applications/docolor.desktop` (acciones «Tomar color» y «Cuentagotas rápido») y el icono en `~/.local/share/icons`. Si mueves el binario, se reescribe con la nueva ruta. En Wayland el panel y la barra de tareas muestran el icono gracias a ese archivo.
+- En Linux, al arrancar crea `~/.local/share/applications/es.doc.docolor.desktop` (acciones «Tomar color» y «Cuentagotas rápido») y el icono en `~/.local/share/icons`. Si mueves el binario, se reescribe con la nueva ruta. En Wayland el panel y la barra de tareas muestran el icono gracias a ese archivo.
 
 ## Estado de la verificación
 
 - Linux, X11 (servidor virtual): compilado y probado de extremo a extremo. Con un fondo conocido, el clic en la lupa dejó el color exacto en el portapapeles.
-- Linux, Wayland (weston con dos salidas, con un `spectacle` simulado): una lupa a pantalla completa en cada salida (`xdg_toplevel.set_fullscreen` a cada `wl_output`), y el clic en cada una devuelve el color de su pantalla. La bandeja se crea y el `.desktop` se escribe.
-- Linux, Plasma real con `spectacle -f`: sin probar (el recorte por monitor tiene pruebas unitarias).
+- Linux, X11 (servidor virtual): la captura funciona con `PATH` vacío, es decir, sin ninguna herramienta externa; clic en la lupa → color exacto.
+- Linux, Wayland (weston con dos salidas y un portal simulado por D-Bus, sin herramientas en el `PATH`): una lupa a pantalla completa en cada salida (`xdg_toplevel.set_fullscreen` a cada `wl_output`), y el clic en cada una devuelve el color de su pantalla. La bandeja se crea y el `.desktop` se escribe.
+- Linux, Plasma real con el portal de KDE: sin probar (la primera vez el sistema puede pedir permiso; el recorte por monitor tiene pruebas unitarias).
 - Windows: sin compilar ni probar (no había objetivo de Windows en el entorno de desarrollo). La captura usa la API documentada de `xcap 0.7.1`.
 - Con monitores de escalas distintas, el recorte de la captura asume una escala común: puede necesitar ajuste.
 

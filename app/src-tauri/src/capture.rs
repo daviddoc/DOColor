@@ -2,8 +2,8 @@
 // Cada pantalla devuelve su imagen (o un recorte de una imagen común) y su rectángulo físico,
 // para abrir una ventana de lupa en cada monitor.
 // Windows: crate xcap, un monitor cada vez (píxeles físicos).
-// Linux: una captura del escritorio completo con spectacle, grim, gnome-screenshot o scrot
-//        (o el portal del escritorio) que luego se recorta por monitor.
+// Linux: una captura del escritorio completo (X11 directo, o portal en Wayland; sin programas
+//        externos) que luego se recorta por monitor.
 use tauri::AppHandle;
 
 /// Una pantalla: imagen donde está, recorte en píxeles de esa imagen y rectángulo físico del monitor.
@@ -75,50 +75,119 @@ fn split_by_monitors(iw: u32, ih: u32, mons: &[[i32; 4]]) -> Vec<Shot> {
         .collect()
 }
 
+/// Captura del escritorio completo en Linux, sin depender de ningún programa externo:
+/// - X11: lectura directa de la pantalla raíz (protocolo X, crate x11rb en Rust puro).
+/// - Wayland: portal del escritorio (API estándar; la primera vez el sistema puede pedir permiso).
+/// - Si ambos fallan, como último recurso, herramientas que haya instaladas (spectacle, grim…).
 #[cfg(target_os = "linux")]
-pub async fn capture_all(app: &AppHandle) -> Result<Capture, String> {
+async fn capture_linux_png() -> Result<Vec<u8>, String> {
+    let mut errores: Vec<String> = Vec::new();
+    if !crate::on_wayland() {
+        match tauri::async_runtime::spawn_blocking(capture_x11).await {
+            Ok(Ok(p)) => return Ok(p),
+            Ok(Err(e)) => errores.push(format!("X11: {e}")),
+            Err(e) => errores.push(format!("X11: {e}")),
+        }
+    }
+    match capture_portal().await {
+        Ok(p) => return Ok(p),
+        Err(e) => errores.push(format!("portal: {e}")),
+    }
+    if let Some(p) = capture_tools().await {
+        return Ok(p);
+    }
+    Err(format!("no se pudo capturar la pantalla ({})", errores.join("; ")))
+}
+
+/// X11: GetImage sobre la ventana raíz (abarca todos los monitores) codificado a PNG.
+#[cfg(target_os = "linux")]
+fn capture_x11() -> Result<Vec<u8>, String> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{ConnectionExt, ImageFormat};
+    let (conn, n) = x11rb::connect(None).map_err(|e| e.to_string())?;
+    let screen = &conn.setup().roots[n];
+    let (w, h) = (screen.width_in_pixels as usize, screen.height_in_pixels as usize);
+    let reply = conn
+        .get_image(ImageFormat::Z_PIXMAP, screen.root, 0, 0, w as u16, h as u16, !0)
+        .map_err(|e| e.to_string())?
+        .reply()
+        .map_err(|e| e.to_string())?;
+    if reply.data.len() < w * h * 4 {
+        return Err("formato de imagen no admitido (se esperaban 32 bits por píxel)".into());
+    }
+    // BGRX → RGB
+    let mut rgb = Vec::with_capacity(w * h * 3);
+    for px in reply.data[..w * h * 4].chunks_exact(4) {
+        rgb.extend_from_slice(&[px[2], px[1], px[0]]);
+    }
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, w as u32, h as u32);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.set_compression(png::Compression::Fast);
+        enc.set_filter(png::Filter::NoFilter);
+        let mut wr = enc.write_header().map_err(|e| e.to_string())?;
+        wr.write_image_data(&rgb).map_err(|e| e.to_string())?;
+    }
+    Ok(out)
+}
+
+/// Portal del escritorio (org.freedesktop.portal.Screenshot), sin diálogo propio.
+#[cfg(target_os = "linux")]
+async fn capture_portal() -> Result<Vec<u8>, String> {
+    use ashpd::desktop::screenshot::Screenshot;
+    // Registrar la app permite que el sistema recuerde el permiso concedido
+    if let Ok(id) = ashpd::AppID::try_from("es.doc.docolor") {
+        let _ = ashpd::register_host_app(id).await;
+    }
+    let work = async {
+        let shot = Screenshot::request()
+            .interactive(false)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?
+            .response()
+            .map_err(|e| e.to_string())?;
+        let path = shot.uri().to_file_path().map_err(|_| "ruta de captura no válida".to_string())?;
+        let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_file(&path);
+        Ok::<Vec<u8>, String>(bytes)
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(60), work)
+        .await
+        .map_err(|_| "el portal no respondió (¿hay un permiso pendiente?)".to_string())?
+}
+
+/// Último recurso: programas de captura que puedan estar instalados.
+#[cfg(target_os = "linux")]
+async fn capture_tools() -> Option<Vec<u8>> {
     let file = std::env::temp_dir().join(format!("docolor-captura-{}.png", std::process::id()));
     let f = file.to_string_lossy().to_string();
-    // Todas las pantallas a la vez (no «solo el monitor actual»)
     let tools: Vec<(&str, Vec<String>)> = vec![
         ("spectacle", vec!["-b".into(), "-n".into(), "-f".into(), "-o".into(), f.clone()]),
         ("grim", vec![f.clone()]),
         ("gnome-screenshot", vec!["-f".into(), f.clone()]),
         ("scrot", vec!["-o".into(), f.clone()]),
     ];
-    let mut png: Option<Vec<u8>> = None;
     for (bin, args) in tools {
-        let status = tokio::process::Command::new(bin).args(&args).status().await;
-        if let Ok(s) = status {
+        if let Ok(s) = tokio::process::Command::new(bin).args(&args).status().await {
             if s.success() {
                 if let Ok(bytes) = std::fs::read(&file) {
                     let _ = std::fs::remove_file(&file);
                     if bytes.len() > 100 {
-                        png = Some(bytes);
-                        break;
+                        return Some(bytes);
                     }
                 }
             }
         }
     }
-    let png = match png {
-        Some(p) => p,
-        None => {
-            // Último recurso: portal del escritorio (puede pedir permiso la primera vez)
-            use ashpd::desktop::screenshot::Screenshot;
-            let shot = Screenshot::request()
-                .interactive(false)
-                .send()
-                .await
-                .map_err(|e| e.to_string())?
-                .response()
-                .map_err(|e| e.to_string())?;
-            let path = shot.uri().to_file_path().map_err(|_| "ruta de captura no válida".to_string())?;
-            let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-            let _ = std::fs::remove_file(&path);
-            bytes
-        }
-    };
+    None
+}
+
+#[cfg(target_os = "linux")]
+pub async fn capture_all(app: &AppHandle) -> Result<Capture, String> {
+    let png = capture_linux_png().await?;
     let (iw, ih) = png_size(&png).ok_or_else(|| "la captura no es un PNG válido".to_string())?;
     let mons: Vec<[i32; 4]> = app
         .available_monitors()

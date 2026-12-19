@@ -896,12 +896,14 @@ dependencies = [
  "ashpd",
  "gtk",
  "libloading 0.8.9",
+ "png",
  "tauri",
  "tauri-build",
  "tauri-plugin-clipboard-manager",
  "tauri-plugin-global-shortcut",
  "tauri-plugin-single-instance",
  "tokio",
+ "x11rb",
  "xcap",
 ]
 
