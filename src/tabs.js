@@ -182,10 +182,10 @@ initControls(); applyMobile(); renderHist(); setColor(S.col);
     (async () => {
       let hex = null;
       try {
-        const [x, y, cw, ch] = await T.core.invoke('picker_info', { label });
+        const [x, y, cw, ch, n] = await T.core.invoke('picker_info', { label });
         const buf = await T.core.invoke('picker_image', { label });
         const bmp = await createImageBitmap(new Blob([buf], { type: 'image/png' }), x, y, cw, ch);
-        hex = await runLoupe(bmp, $('lpHost'));
+        hex = await runLoupe(bmp, $('lpHost'), n > 1);
       } catch (e) { /* se cancela */ }
       await T.core.invoke('picker_done', { hex });
     })();

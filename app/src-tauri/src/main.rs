@@ -226,10 +226,12 @@ fn picker_image(label: String, state: tauri::State<Picker>) -> Result<tauri::ipc
         .ok_or_else(|| "no hay captura".to_string())
 }
 
-/// Recorte [x, y, ancho, alto] de la imagen que corresponde a esa ventana.
+/// Recorte [x, y, ancho, alto] de la imagen de esa ventana y número de ventanas de lupa abiertas.
 #[tauri::command]
-fn picker_info(label: String, state: tauri::State<Picker>) -> Result<[u32; 4], String> {
-    state.views.lock().unwrap().get(&label).map(|v| v.1).ok_or_else(|| "ventana desconocida".to_string())
+fn picker_info(label: String, state: tauri::State<Picker>) -> Result<[u32; 5], String> {
+    let views = state.views.lock().unwrap();
+    let c = views.get(&label).map(|v| v.1).ok_or_else(|| "ventana desconocida".to_string())?;
+    Ok([c[0], c[1], c[2], c[3], views.len() as u32])
 }
 
 /// Una ventana de lupa entrega el color elegido (o null si se cancela).
@@ -263,12 +265,17 @@ fn show_quick(app: &AppHandle, autopick: bool) {
         .inner_size(380.0, 600.0)
         .min_inner_size(320.0, 420.0)
         .always_on_top(true)
+        .visible(false)
         .build();
     match built {
         Ok(w) => {
             if let Ok(img) = Image::from_bytes(ICON_WINDOW) {
                 let _ = w.set_icon(img);
             }
+            #[cfg(target_os = "linux")]
+            brand_titlebar(&w, "DOColor · Cuentagotas");
+            let _ = w.show();
+            let _ = w.set_focus();
         }
         Err(e) => eprintln!("no se pudo abrir la ventana del cuentagotas: {e}"),
     }
@@ -305,6 +312,30 @@ fn tray_supported() -> bool {
 #[cfg(not(target_os = "linux"))]
 fn tray_supported() -> bool {
     true
+}
+
+/// Linux: barra de título propia con el icono de la app (la de GTK solo muestra el título).
+/// Debe llamarse antes de que la ventana se muestre por primera vez.
+#[cfg(target_os = "linux")]
+fn brand_titlebar(win: &tauri::WebviewWindow, title: &str) {
+    use gtk::prelude::*;
+    let (w, title) = (win.clone(), title.to_string());
+    let _ = win.run_on_main_thread(move || {
+        let Ok(gw) = w.gtk_window() else { return };
+        if gw.is_realized() {
+            return;
+        }
+        let hb = gtk::HeaderBar::new();
+        hb.set_show_close_button(true);
+        hb.set_title(Some(&title));
+        if let Ok(pb) = gtk::gdk_pixbuf::Pixbuf::from_read(std::io::Cursor::new(ICON_WINDOW)) {
+            if let Some(small) = pb.scale_simple(20, 20, gtk::gdk_pixbuf::InterpType::Bilinear) {
+                hb.pack_start(&gtk::Image::from_pixbuf(Some(&small)));
+            }
+        }
+        hb.show_all();
+        gw.set_titlebar(Some(&hb));
+    });
 }
 
 /// Crea el icono de la bandeja con su menú. Devuelve false si no es posible.
@@ -422,6 +453,10 @@ fn main() {
             ensure_desktop_entry();
             if let (Some(w), Ok(img)) = (app.get_webview_window("main"), Image::from_bytes(ICON_WINDOW)) {
                 let _ = w.set_icon(img);
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(w) = app.get_webview_window("main") {
+                brand_titlebar(&w, "DOColor");
             }
             if build_tray(app) {
                 app.state::<TrayOk>().0.store(true, Ordering::SeqCst);

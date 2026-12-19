@@ -1,7 +1,8 @@
 /* DOColor · lupa de pantalla.
    Recibe una imagen (captura de la pantalla) y deja elegir un píxel con zoom, cuadrícula y teclado.
-   Devuelve el HEX elegido o null si se cancela. */
-function runLoupe(bitmap, host) {
+   Devuelve el HEX elegido o null si se cancela.
+   Con varias pantallas (multi) cada ventana oculta su lupa mientras el puntero está en otra. */
+function runLoupe(bitmap, host, multi = false) {
   return new Promise(resolve => {
     const W = bitmap.width, H = bitmap.height;
     const src = document.createElement('canvas'); src.width = W; src.height = H;
@@ -19,6 +20,10 @@ function runLoupe(bitmap, host) {
     const ring = el('div', { class: 'lp-ring' });
     const hint = el('div', { class: 'lp-hint', text: 'Clic o Intro: elegir · Flechas: 1 píxel (con Mayús, 10) · Rueda: zoom · Esc: cancelar' });
     host.replaceChildren(bg, ring, box, hint); host.hidden = false;
+    const show = v => { const d = v ? '' : 'none'; ring.style.display = box.style.display = hint.style.display = d; };
+    if (multi) show(false);
+    const ch = multi && typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('docolor-lupa') : null, me = Math.random().toString(36).slice(2);
+    if (ch) ch.onmessage = m => { if (m.data && m.data !== me) show(false); };
     let N = 15, px = Math.floor(W / 2), py = Math.floor(H / 2), cur = '#000000';
 
     const fit = () => {
@@ -55,12 +60,14 @@ function runLoupe(bitmap, host) {
       py = clamp(Math.floor((e.clientY - r.top - f.y) / f.s), 0, H - 1);
     };
     const finish = v => {
-      host.removeEventListener('pointermove', onMove); host.removeEventListener('pointerdown', onDown);
+      if (ch) ch.close();
+      host.removeEventListener('pointermove', onMove); host.removeEventListener('pointerdown', onDown); host.removeEventListener('pointerleave', onLeave);
       host.removeEventListener('contextmenu', onCtx); host.removeEventListener('wheel', onWheel);
       window.removeEventListener('keydown', onKey, true); window.removeEventListener('resize', draw);
       host.hidden = true; host.replaceChildren(); resolve(v);
     };
-    const onMove = e => { toPix(e); draw(); };
+    const onMove = e => { if (multi) { show(true); if (ch) ch.postMessage(me); } toPix(e); draw(); };
+    const onLeave = () => { if (multi) show(false); };
     const onDown = e => { if (e.button === 0) { toPix(e); draw(); finish(cur); } };
     const onCtx = e => { e.preventDefault(); finish(null); };
     const onWheel = e => { e.preventDefault(); N = clamp(N + (e.deltaY < 0 ? -2 : 2), 5, 45); draw(); };
@@ -72,11 +79,12 @@ function runLoupe(bitmap, host) {
         e.preventDefault();
         if (k === 'ArrowLeft') px -= st; if (k === 'ArrowRight') px += st;
         if (k === 'ArrowUp') py -= st; if (k === 'ArrowDown') py += st;
+        if (multi) { show(true); if (ch) ch.postMessage(me); }
         px = clamp(px, 0, W - 1); py = clamp(py, 0, H - 1); draw();
       } else if (k === '+' || k === '=') { N = clamp(N - 2, 5, 45); draw(); }
       else if (k === '-') { N = clamp(N + 2, 5, 45); draw(); }
     };
-    host.addEventListener('pointermove', onMove); host.addEventListener('pointerdown', onDown);
+    host.addEventListener('pointermove', onMove); host.addEventListener('pointerdown', onDown); host.addEventListener('pointerleave', onLeave);
     host.addEventListener('contextmenu', onCtx); host.addEventListener('wheel', onWheel, { passive: false });
     window.addEventListener('keydown', onKey, true); window.addEventListener('resize', draw);
     draw();
