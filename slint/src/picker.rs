@@ -21,6 +21,17 @@ thread_local! {
     static SESION: RefCell<Vec<Rc<Pantalla>>> = const { RefCell::new(Vec::new()) };
     static ACTIVA: Cell<usize> = const { Cell::new(0) };
     static CUADRICULA: Cell<i32> = const { Cell::new(15) };
+    /// Si hay destino, el color elegido (o None si se cancela) va allí en vez de al portapapeles.
+    static DESTINO: Cell<Option<fn(Option<[u8; 3]>)>> = const { Cell::new(None) };
+}
+
+/// Cuentagotas cuyo resultado recoge `destino` (el editor).
+pub fn iniciar_para(destino: fn(Option<[u8; 3]>)) {
+    if OCUPADO.get() {
+        return;
+    }
+    DESTINO.set(Some(destino));
+    iniciar();
 }
 
 pub fn iniciar() {
@@ -38,6 +49,9 @@ fn al_capturar(r: Result<Captured, String>) {
     match r {
         Err(e) => {
             OCUPADO.set(false);
+            if let Some(d) = DESTINO.take() {
+                d(None);
+            }
             eprintln!("DOColor: {e}");
             crate::toast::mostrar("No se pudo capturar", &e.chars().take(60).collect::<String>(), Color::from_rgb_u8(220, 38, 38), 5000);
         }
@@ -201,7 +215,13 @@ fn conectar(p: &Rc<Pantalla>, idx: usize) {
         refrescar(&p);
     });
     p.ui.on_picked(|| elegir());
-    p.ui.on_cancelled(|| cerrar());
+    p.ui.on_cancelled(|| {
+        let destino = DESTINO.take();
+        cerrar();
+        if let Some(d) = destino {
+            d(None);
+        }
+    });
     p.ui.on_zoom(|d| {
         // rueda hacia arriba: más zoom (menos celdas)
         let g = (CUADRICULA.get() - 2 * d).clamp(5, 41);
@@ -240,7 +260,12 @@ fn elegir() {
         let p = s.get(ACTIVA.get())?;
         pixel(p, p.px.get(), p.py.get())
     });
+    let destino = DESTINO.take();
     cerrar();
+    if let Some(d) = destino {
+        d(color);
+        return;
+    }
     if let Some(c) = color {
         let h = hex(c);
         crate::portapapeles::copiar(&h);

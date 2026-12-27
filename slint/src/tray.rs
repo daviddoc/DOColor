@@ -34,6 +34,12 @@ pub fn iniciar(enviar: fn(Orden)) {
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
             vec![
                 StandardItem {
+                    label: "Abrir el editor".into(),
+                    activate: Box::new(|t: &mut Self| (t.0)(Orden::Editor)),
+                    ..Default::default()
+                }
+                .into(),
+                StandardItem {
                     label: "Tomar color de la pantalla".into(),
                     activate: Box::new(|t: &mut Self| (t.0)(Orden::Elegir)),
                     ..Default::default()
@@ -62,12 +68,15 @@ pub fn iniciar(enviar: fn(Orden)) {
     let Some((rgba, w, h)) = icono_rgba() else { return };
     let Ok(icon) = Icon::from_rgba(rgba, w, h) else { return };
     let menu = Menu::new();
+    let editor = MenuItem::new("Abrir el editor", true, None);
     let elegir = MenuItem::new("Tomar color de la pantalla", true, None);
     let salir = MenuItem::new("Salir", true, None);
-    let _ = menu.append_items(&[&elegir, &PredefinedMenuItem::separator(), &salir]);
-    let (id_e, id_s) = (elegir.id().clone(), salir.id().clone());
+    let _ = menu.append_items(&[&editor, &elegir, &PredefinedMenuItem::separator(), &salir]);
+    let (id_e, id_s, id_d) = (elegir.id().clone(), salir.id().clone(), editor.id().clone());
     MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
-        if e.id == id_e {
+        if e.id == id_d {
+            enviar(Orden::Editor);
+        } else if e.id == id_e {
             enviar(Orden::Elegir);
         } else if e.id == id_s {
             enviar(Orden::Salir);

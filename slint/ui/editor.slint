@@ -1,0 +1,481 @@
+// Editor de DOColor: cuatro pantallas en una barra lateral (sin pestañas).
+// Ahora: Color y Paleta. Después: Degradado e Imagen.
+
+export struct Fila { nombre: string, valor: string }
+export struct Muestra { color: color, hex: string, texto: color, bloqueado: bool }
+export struct Derivado { nombre: string, colores: [Muestra], anadible: bool }
+
+global Tema {
+    out property <color> fondo: #17161a;
+    out property <color> panel: #202025;
+    out property <color> panel-alto: #2a2930;
+    out property <color> linea: #34323b;
+    out property <color> texto: #efedf3;
+    out property <color> texto-2: #a19eab;
+    out property <color> acento: #ec4899;
+    out property <color> acento-oscuro: #be185d;
+    out property <string> mono: "DejaVu Sans Mono";
+}
+
+component Boton inherits Rectangle {
+    in property <string> texto;
+    in property <bool> principal: false;
+    in property <bool> activo: true;
+    callback clic();
+    height: 34px;
+    min-width: t.preferred-width + 28px;
+    border-radius: 6px;
+    background: root.principal ? (ta.pressed ? Tema.acento-oscuro : Tema.acento) : (ta.has-hover ? Tema.panel-alto : Tema.panel);
+    border-width: root.principal ? 0px : 1px;
+    border-color: Tema.linea;
+    opacity: root.activo ? 1.0 : 0.4;
+    t := Text {
+        text: root.texto;
+        color: root.principal ? #ffffff : Tema.texto;
+        font-size: 13px;
+        font-weight: root.principal ? 700 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea { clicked => { if (root.activo) { root.clic(); } } }
+}
+
+component Riel inherits Rectangle {
+    in property <string> texto;
+    in property <bool> activo;
+    callback clic();
+    height: 62px;
+    background: root.activo ? Tema.panel : (ta.has-hover ? #1c1b20 : transparent);
+    Rectangle { x: 0px; width: 3px; background: root.activo ? Tema.acento : transparent; }
+    Text {
+        text: root.texto;
+        color: root.activo ? Tema.texto : Tema.texto-2;
+        font-size: 13px;
+        font-weight: root.activo ? 700 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea { clicked => { root.clic(); } }
+}
+
+// Fila «nombre   valor»; un clic copia el valor.
+component FilaCopiable inherits Rectangle {
+    in property <string> nombre;
+    in property <string> valor;
+    callback copiar(string);
+    height: 29px;
+    background: ta.has-hover ? Tema.panel-alto : transparent;
+    border-radius: 4px;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 10px;
+        Text { text: root.nombre; color: Tema.texto-2; font-size: 12px; width: 78px; vertical-alignment: center; }
+        Text { text: root.valor; color: Tema.texto; font-family: Tema.mono; font-size: 13px; vertical-alignment: center; overflow: elide; }
+    }
+    ta := TouchArea { clicked => { root.copiar(root.valor); } }
+}
+
+component Candado inherits Rectangle {
+    in property <bool> cerrado;
+    in property <color> trazo: #ffffff;
+    width: 18px;
+    height: 20px;
+    Path {
+        width: 18px; height: 20px;
+        viewbox-width: 18; viewbox-height: 20;
+        stroke: root.trazo; stroke-width: 2px; fill: transparent;
+        commands: root.cerrado ? "M4.5 9 V6 A4.5 4.5 0 0 1 13.5 6 V9" : "M4.5 9 V6 A4.5 4.5 0 0 1 13 3.5";
+    }
+    Rectangle {
+        x: 1px; y: 9px; width: 16px; height: 10px; border-radius: 3px;
+        background: root.cerrado ? root.trazo : transparent;
+        border-width: 2px; border-color: root.trazo;
+    }
+}
+
+component Tira inherits Rectangle {
+    // fila de muestras pequeñas: un clic elige el color
+    in property <[Muestra]> colores;
+    callback elegir(int);
+    height: 30px;
+    border-radius: 4px;
+    clip: true;
+    HorizontalLayout {
+        for m[j] in root.colores: Rectangle {
+            background: m.color;
+            TouchArea { clicked => { root.elegir(j); } }
+        }
+    }
+}
+
+export component EditorWindow inherits Window {
+    title: "DOColor";
+    icon: @image-url("../assets/icon-512.png");
+    min-width: 1000px;
+    min-height: 700px;
+    preferred-width: 1180px;
+    preferred-height: 850px;
+    background: Tema.fondo;
+
+    // --- estado ---
+    in-out property <int> pantalla: 0;
+    in property <string> aviso: "";
+    in property <int> editando: -1;
+
+    // pantalla Color
+    in property <image> campo;
+    in property <image> barra-tono;
+    in property <float> campo-x;
+    in property <float> campo-y;
+    in property <float> tono-x;
+    in property <color> color-actual: #3186e9;
+    in property <color> texto-sobre: #ffffff;
+    in-out property <string> hex-texto: "#3186e9";
+    in property <[Fila]> valores;
+    in property <[Derivado]> derivados;
+    in property <string> contraste-blanco;
+    in property <string> contraste-negro;
+    in property <bool> fuera-srgb: false;
+
+    // pantalla Paleta
+    in property <[Muestra]> paleta;
+    in property <int> pal-sel: -1;
+    in property <string> armonia-nombre: "Automática";
+    in property <bool> exportar-abierto: false;
+    in property <[string]> formatos;
+    in property <int> formato: 0;
+    in property <string> exportar-texto;
+
+    // --- callbacks ---
+    callback cuentagotas();
+    callback campo-mover(float, float);
+    callback tono-mover(float);
+    callback hex-editado(string);
+    callback copiar(string);
+    callback derivado-elegir(int, int);
+    callback derivado-anadir(int);
+    callback anadir-actual();
+    callback terminar-edicion();
+    callback ir(int);
+
+    callback generar();
+    callback pal-seleccionar(int);
+    callback pal-bloquear(int);
+    callback pal-quitar(int);
+    callback pal-editar(int);
+    callback pal-mas();
+    callback pal-menos();
+    callback pal-armonia();
+    callback pal-pegar();
+    callback pal-cuentagotas();
+    callback exportar-alternar();
+    callback exportar-formato(int);
+
+    fs := FocusScope {
+        key-pressed(e) => {
+            if (e.text == " " && root.pantalla == 1) { root.generar(); return accept; }
+            reject
+        }
+
+        HorizontalLayout {
+            // ---------- barra lateral ----------
+            Rectangle {
+                width: 84px;
+                background: #131216;
+                VerticalLayout {
+                    padding-top: 14px;
+                    spacing: 2px;
+                    Riel { texto: "Color"; activo: root.pantalla == 0; clic => { root.ir(0); fs.focus(); } }
+                    Riel { texto: "Paleta"; activo: root.pantalla == 1; clic => { root.ir(1); fs.focus(); } }
+                    Rectangle { }
+                }
+                Rectangle { x: parent.width - 1px; width: 1px; background: Tema.linea; }
+            }
+
+            // ---------- contenido ----------
+            Rectangle {
+                // ===== Color =====
+                if root.pantalla == 0: VerticalLayout {
+                    padding: 22px;
+                    spacing: 16px;
+                    HorizontalLayout {
+                        spacing: 28px;
+                        // columna izquierda: campo, tono, color
+                        VerticalLayout {
+                            width: 340px;
+                            spacing: 12px;
+                            Rectangle {
+                                height: 340px;
+                                border-radius: 6px;
+                                clip: true;
+                                background: Tema.panel;
+                                Image { source: root.campo; width: parent.width; height: parent.height; image-rendering: smooth; }
+                                // cursor
+                                Rectangle {
+                                    x: root.campo-x * parent.width - 9px;
+                                    y: root.campo-y * parent.height - 9px;
+                                    width: 18px; height: 18px; border-radius: 9px;
+                                    border-width: 2px; border-color: #ffffff;
+                                    background: root.color-actual;
+                                    Rectangle { x: -1px; y: -1px; width: parent.width + 2px; height: parent.height + 2px; border-radius: 10px; border-width: 1px; border-color: #00000088; }
+                                }
+                                TouchArea {
+                                    pointer-event(e) => {
+                                        if (e.kind == PointerEventKind.down || (e.kind == PointerEventKind.move && self.pressed)) {
+                                            root.campo-mover(self.mouse-x / self.width, self.mouse-y / self.height);
+                                        }
+                                    }
+                                }
+                            }
+                            Rectangle {
+                                height: 22px;
+                                border-radius: 4px;
+                                clip: true;
+                                Image { source: root.barra-tono; width: parent.width; height: parent.height; image-rendering: smooth; }
+                                Rectangle {
+                                    x: root.tono-x * parent.width - 3px; width: 6px; height: parent.height;
+                                    border-width: 2px; border-color: #ffffff; border-radius: 2px;
+                                }
+                                TouchArea {
+                                    pointer-event(e) => {
+                                        if (e.kind == PointerEventKind.down || (e.kind == PointerEventKind.move && self.pressed)) {
+                                            root.tono-mover(self.mouse-x / self.width);
+                                        }
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                height: 46px;
+                                Rectangle {
+                                    width: 46px; border-radius: 6px; background: root.color-actual;
+                                    border-width: 1px; border-color: Tema.linea;
+                                }
+                                Rectangle {
+                                    border-radius: 6px; background: Tema.panel; border-width: 1px; border-color: Tema.linea;
+                                    TextInput {
+                                        x: 12px; width: parent.width - 24px;
+                                        text <=> root.hex-texto;
+                                        font-family: Tema.mono;
+                                        font-size: 19px;
+                                        color: Tema.texto;
+                                        vertical-alignment: center;
+                                        single-line: true;
+                                        edited => { root.hex-editado(self.text); }
+                                        accepted => { root.hex-editado(self.text); fs.focus(); }
+                                    }
+                                }
+                                Boton { texto: "Cuentagotas"; principal: true; height: 46px; clic => { root.cuentagotas(); } }
+                            }
+                            if root.fuera-srgb: Text {
+                                text: "Este color no cabe en sRGB: se muestra su aproximación más cercana.";
+                                color: #f0b429; font-size: 12px; wrap: word-wrap;
+                            }
+                        }
+
+                        // columna derecha: valores y contraste
+                        VerticalLayout {
+                            spacing: 14px;
+                            HorizontalLayout {
+                                height: 24px;
+                                Text { text: "Valores"; color: Tema.texto; font-size: 15px; font-weight: 700; vertical-alignment: center; }
+                                Rectangle { }
+                                Text { text: "clic en un valor para copiarlo"; color: Tema.texto-2; font-size: 12px; vertical-alignment: center; }
+                            }
+                            VerticalLayout {
+                                spacing: 0px;
+                                for f in root.valores: FilaCopiable {
+                                    nombre: f.nombre; valor: f.valor;
+                                    copiar(v) => { root.copiar(v); }
+                                }
+                            }
+                            Text { text: "Legibilidad del texto con este color"; color: Tema.texto; font-size: 15px; font-weight: 700; }
+                            HorizontalLayout {
+                                spacing: 12px;
+                                Rectangle {
+                                    height: 52px; border-radius: 6px; background: #ffffff;
+                                    HorizontalLayout {
+                                        padding: 10px; spacing: 12px;
+                                        Text { text: "Aa"; color: root.color-actual; font-size: 24px; font-weight: 700; vertical-alignment: center; }
+                                        Text { text: "sobre blanco\n" + root.contraste-blanco; color: #4a4752; font-size: 12px; vertical-alignment: center; }
+                                    }
+                                }
+                                Rectangle {
+                                    height: 52px; border-radius: 6px; background: #000000; border-width: 1px; border-color: Tema.linea;
+                                    HorizontalLayout {
+                                        padding: 10px; spacing: 12px;
+                                        Text { text: "Aa"; color: root.color-actual; font-size: 24px; font-weight: 700; vertical-alignment: center; }
+                                        Text { text: "sobre negro\n" + root.contraste-negro; color: #b5b2bd; font-size: 12px; vertical-alignment: center; }
+                                    }
+                                }
+                            }
+                            Rectangle { }
+                        }
+                    }
+
+                    // derivados del color actual
+                    HorizontalLayout {
+                        height: 26px;
+                        spacing: 10px;
+                        Text { text: "Derivados de este color"; color: Tema.texto; font-size: 15px; font-weight: 700; vertical-alignment: center; }
+                        Text { text: "clic en una muestra para elegirla · + la añade a la paleta"; color: Tema.texto-2; font-size: 12px; vertical-alignment: center; }
+                        Rectangle { }
+                        if root.editando >= 0: Boton {
+                            texto: "Terminar de editar el color " + (root.editando + 1);
+                            clic => { root.terminar-edicion(); }
+                        }
+                        Boton { texto: "Añadir este color a la paleta"; clic => { root.anadir-actual(); } }
+                    }
+                    Flickable {
+                        content-height: ((root.derivados.length + 1) / 2) * 40px;
+                        GridLayout {
+                            spacing: 8px;
+                            for d[i] in root.derivados: HorizontalLayout {
+                                row: i / 2;
+                                col: mod(i, 2);
+                                spacing: 8px;
+                                height: 32px;
+                                Text { text: d.nombre; width: 150px; color: Tema.texto-2; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                                Tira { colores: d.colores; elegir(j) => { root.derivado-elegir(i, j); } }
+                                Rectangle {
+                                    width: 26px; height: 26px; border-radius: 13px;
+                                    background: da.has-hover ? Tema.panel-alto : transparent;
+                                    border-width: 1px; border-color: Tema.linea;
+                                    visible: d.anadible;
+                                    Text { text: "+"; color: Tema.texto; font-size: 16px; horizontal-alignment: center; vertical-alignment: center; }
+                                    da := TouchArea { clicked => { root.derivado-anadir(i); } }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ===== Paleta =====
+                if root.pantalla == 1: VerticalLayout {
+                    padding: 22px;
+                    spacing: 14px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        height: 34px;
+                        Boton { texto: "Generar  (Espacio)"; principal: true; clic => { root.generar(); } }
+                        Boton { texto: "−"; min-width: 34px; clic => { root.pal-menos(); } }
+                        Text { text: root.paleta.length; color: Tema.texto; font-size: 14px; font-weight: 700; vertical-alignment: center; horizontal-alignment: center; width: 22px; }
+                        Boton { texto: "+"; min-width: 34px; clic => { root.pal-mas(); } }
+                        Boton { texto: "Armonía: " + root.armonia-nombre; clic => { root.pal-armonia(); } }
+                        Rectangle { }
+                        Boton { texto: "Cuentagotas"; clic => { root.pal-cuentagotas(); } }
+                        Boton { texto: "Pegar colores"; clic => { root.pal-pegar(); } }
+                        Boton { texto: "Exportar"; activo: root.paleta.length > 0; clic => { root.exportar-alternar(); } }
+                    }
+                    Rectangle {
+                        // columnas
+                        Rectangle {
+                            width: parent.width; height: parent.height;
+                            border-radius: 8px;
+                            clip: true;
+                            HorizontalLayout {
+                                for m[i] in root.paleta: Rectangle {
+                                    background: m.color;
+                                    Rectangle {
+                                        visible: root.pal-sel == i;
+                                        border-width: 4px; border-color: #ffffff;
+                                    }
+                                    TouchArea { clicked => { root.pal-seleccionar(i); } }
+                                    VerticalLayout {
+                                        padding: 14px;
+                                        spacing: 10px;
+                                        Rectangle { }
+                                        // código: clic copia
+                                        Rectangle {
+                                            height: 30px;
+                                            border-radius: 4px;
+                                            background: hx.has-hover ? #00000033 : transparent;
+                                            Text {
+                                                text: m.hex; color: m.texto; font-family: Tema.mono; font-size: 15px; font-weight: 700;
+                                                horizontal-alignment: center; vertical-alignment: center;
+                                            }
+                                            hx := TouchArea { clicked => { root.copiar(m.hex); } }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            height: 30px;
+                                            alignment: center;
+                                            Rectangle {
+                                                width: 34px; border-radius: 4px; background: lk.has-hover ? #00000033 : transparent;
+                                                Candado { cerrado: m.bloqueado; trazo: m.texto; }
+                                                lk := TouchArea { clicked => { root.pal-bloquear(i); } }
+                                            }
+                                            Rectangle {
+                                                width: 56px; border-radius: 4px; background: ed.has-hover ? #00000033 : transparent;
+                                                Text { text: "Editar"; color: m.texto; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
+                                                ed := TouchArea { clicked => { root.pal-editar(i); } }
+                                            }
+                                            Rectangle {
+                                                width: 34px; border-radius: 4px; background: rm.has-hover ? #00000033 : transparent;
+                                                Text { text: "✕"; color: m.texto; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; }
+                                                rm := TouchArea { clicked => { root.pal-quitar(i); } }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if root.paleta.length == 0: Text {
+                                text: "La paleta está vacía. Pulsa Generar, pega colores o añade uno con el cuentagotas.";
+                                width: parent.width; height: parent.height;
+                                color: Tema.texto-2; font-size: 14px; horizontal-alignment: center; vertical-alignment: center;
+                            }
+                        }
+
+                        // panel de exportación
+                        if root.exportar-abierto: Rectangle {
+                            x: parent.width - 392px; y: 12px;
+                            width: 380px; height: parent.height - 24px;
+                            background: Tema.panel;
+                            border-radius: 8px;
+                            border-width: 1px; border-color: Tema.linea;
+                            drop-shadow-blur: 24px; drop-shadow-color: #00000099;
+                            VerticalLayout {
+                                padding: 16px; spacing: 12px;
+                                Text { text: "Exportar paleta"; color: Tema.texto; font-size: 15px; font-weight: 700; }
+                                GridLayout {
+                                    spacing: 6px;
+                                    for f[i] in root.formatos: Rectangle {
+                                        row: i / 2; col: mod(i, 2);
+                                        height: 30px; border-radius: 5px;
+                                        background: root.formato == i ? Tema.acento : (fa.has-hover ? Tema.panel-alto : transparent);
+                                        border-width: 1px; border-color: root.formato == i ? Tema.acento : Tema.linea;
+                                        Text { text: f; color: root.formato == i ? #ffffff : Tema.texto; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+                                        fa := TouchArea { clicked => { root.exportar-formato(i); } }
+                                    }
+                                }
+                                Rectangle {
+                                    background: #141317; border-radius: 6px; clip: true;
+                                    Text {
+                                        x: 10px; y: 8px; width: parent.width - 20px;
+                                        text: root.exportar-texto; color: Tema.texto; font-family: Tema.mono; font-size: 12px;
+                                        wrap: no-wrap; vertical-alignment: top;
+                                    }
+                                }
+                                Boton { texto: "Copiar al portapapeles"; principal: true; clic => { root.copiar(root.exportar-texto); } }
+                            }
+                        }
+                    }
+                }
+
+                // aviso breve
+                if root.aviso != "": Rectangle {
+                    y: parent.height - 62px;
+                    x: (parent.width - self.width) / 2;
+                    width: aviso-t.preferred-width + 40px;
+                    height: 38px;
+                    border-radius: 19px;
+                    background: #000000dd;
+                    border-width: 1px; border-color: Tema.linea;
+                    aviso-t := Text { text: root.aviso; color: #ffffff; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
+                }
+            }
+        }
+    }
+    init => { fs.focus(); }
+}

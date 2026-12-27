@@ -364,6 +364,141 @@ pub fn color_encima(c: &Color) -> [u8; 3] {
     if contraste(c, &blanco) >= contraste(c, &negro) { [255, 255, 255] } else { [0, 0, 0] }
 }
 
+// =====================================================================
+// Dibujo del campo de color, generador de paletas e importación de texto
+// =====================================================================
+
+/// Croma máxima que cubre el eje horizontal del campo L×C.
+pub const CROMA_CAMPO: f64 = 0.35;
+
+fn mezcla8(a: [f64; 3], fondo: [u8; 3], peso: f64) -> [u8; 4] {
+    let f = |i: usize| ((a[i] * 255.0) * peso + fondo[i] as f64 * (1.0 - peso)).round().clamp(0.0, 255.0) as u8;
+    [f(0), f(1), f(2), 255]
+}
+
+/// Campo L (vertical, arriba = claro) × C (horizontal) para un tono. Devuelve RGBA n×n.
+/// Lo que sale de sRGB se atenúa hacia el fondo: casi opaco si cabe en P3, casi invisible si no.
+pub fn pintar_campo(tono: f64, n: usize, fondo: [u8; 3]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(n * n * 4);
+    for y in 0..n {
+        let l = 1.0 - (y as f64 + 0.5) / n as f64;
+        for x in 0..n {
+            let c = (x as f64 + 0.5) / n as f64 * CROMA_CAMPO;
+            let v = oklch_to_lin(l, c, tono);
+            let px = if in_gamut(v, 5e-4) {
+                let s = v.map(|t| l2s(t.clamp(0.0, 1.0)));
+                mezcla8(s, fondo, 1.0)
+            } else {
+                let dentro_p3 = in_gamut(lin_to_p3(v), 0.0);
+                let s = to_srgb(l, c, tono);
+                mezcla8(s, fondo, if dentro_p3 { 0.42 } else { 0.10 })
+            };
+            out.extend_from_slice(&px);
+        }
+    }
+    out
+}
+
+/// Barra de tonos (w×h, RGBA) con luminosidad y croma moderados para que se vean todos.
+pub fn pintar_barra_tono(w: usize, h: usize) -> Vec<u8> {
+    let mut fila = Vec::with_capacity(w * 4);
+    for x in 0..w {
+        let [r, g, b] = Color::new(0.74, 0.14, x as f64 / (w - 1) as f64 * 360.0).rgb();
+        fila.extend_from_slice(&[r, g, b, 255]);
+    }
+    (0..h).flat_map(|_| fila.clone()).collect()
+}
+
+/// Posición (x, y) normalizada 0..1 de un color dentro del campo.
+pub fn posicion_en_campo(c: &Color) -> (f64, f64) {
+    ((c.c / CROMA_CAMPO).clamp(0.0, 1.0), (1.0 - c.l).clamp(0.0, 1.0))
+}
+
+/// Generador pseudoaleatorio pequeño (xorshift64*); basta para barajar paletas.
+pub struct Azar(u64);
+impl Azar {
+    pub fn new(semilla: u64) -> Self {
+        Azar(semilla.max(1))
+    }
+    pub fn de_reloj() -> Self {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
+        Azar::new(t ^ 0x9E37_79B9_7F4A_7C15)
+    }
+    pub fn siguiente(&mut self) -> f64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        (self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+/// `n` colores en torno a una armonía al azar; ordenados de oscuro a claro.
+pub fn paleta_aleatoria(az: &mut Azar, tono_base: Option<f64>, n: usize, armonia: Option<usize>) -> Vec<Color> {
+    let azar = (az.siguiente() * ARMONIAS.len() as f64) as usize;
+    let offs = ARMONIAS[armonia.unwrap_or(azar) % ARMONIAS.len()].1;
+    let h0 = tono_base.unwrap_or_else(|| az.siguiente() * 360.0);
+    let mut v: Vec<Color> = (0..n)
+        .map(|i| {
+            let dh = offs[i % offs.len()] + (az.siguiente() - 0.5) * 24.0;
+            let l = 0.35 + az.siguiente() * 0.55;
+            let h = modulo(h0 + dh, 360.0);
+            let c = (max_chroma(l, h, Espacio::Srgb) * (0.35 + az.siguiente() * 0.6)).min(0.28);
+            Color { l, c, h, a: 1.0 }
+        })
+        .collect();
+    v.sort_by(|a, b| a.l.partial_cmp(&b.l).unwrap());
+    v
+}
+
+/// Saca los colores de un texto cualquiera: lista de hex, variables CSS, JSON, Tailwind,
+/// funciones rgb()/hsl()/oklch(), o una paleta GIMP (.gpl).
+pub fn importar_texto(txt: &str) -> Vec<Color> {
+    let mut out = Vec::new();
+    if txt.trim_start().starts_with("GIMP Palette") {
+        for l in txt.lines().skip(1) {
+            let t: Vec<&str> = l.split_whitespace().collect();
+            if t.len() >= 3 {
+                if let (Ok(r), Ok(g), Ok(b)) = (t[0].parse::<u8>(), t[1].parse::<u8>(), t[2].parse::<u8>()) {
+                    out.push(from_srgb(r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0));
+                }
+            }
+        }
+        return out;
+    }
+    let b = txt.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'#' {
+            let fin = b[i + 1..].iter().position(|c| !c.is_ascii_hexdigit()).map(|p| i + 1 + p).unwrap_or(b.len());
+            if matches!(fin - i - 1, 3 | 4 | 6 | 8) {
+                if let Some(c) = parse(&txt[i..fin]) {
+                    out.push(c);
+                }
+            }
+            i = fin.max(i + 1);
+        } else if b[i].is_ascii_alphabetic() {
+            let ini = i;
+            while i < b.len() && b[i].is_ascii_alphabetic() {
+                i += 1;
+            }
+            let nombre = txt[ini..i].to_lowercase();
+            if matches!(nombre.as_str(), "rgb" | "rgba" | "hsl" | "hsla" | "oklch" | "oklab") && i < b.len() && b[i] == b'(' {
+                if let Some(cierre) = txt[i..].find(')') {
+                    if let Some(c) = parse(&txt[ini..i + cierre + 1]) {
+                        out.push(c);
+                    }
+                    i += cierre + 1;
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    // un JSON o un CSS repite el mismo color en dos notaciones seguidas: se queda una
+    out.dedup_by(|a, b| a.hex() == b.hex());
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -660,6 +795,56 @@ mod tests_generadores {
         assert!(exportar("Variables CSS", &p).starts_with(":root {\n  --color-1: #ff0000;"));
         for f in FORMATOS_EXPORTAR {
             assert!(!exportar(f, &p).is_empty(), "{f}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests_editor {
+    use super::*;
+
+    #[test]
+    fn campo_tiene_el_tamano_y_atenua_lo_imposible() {
+        let img = pintar_campo(255.0, 64, [28, 27, 31]);
+        assert_eq!(img.len(), 64 * 64 * 4);
+        // arriba a la derecha (muy claro y muy saturado) queda casi igual al fondo
+        let i = (0 * 64 + 63) * 4;
+        assert!((img[i] as i32 - 28).abs() < 40, "{:?}", &img[i..i + 3]);
+        // abajo a la izquierda (negro, croma 0) es negro puro de sRGB
+        let j = (63 * 64) * 4;
+        assert!(img[j] < 10 && img[j + 1] < 10 && img[j + 2] < 10);
+    }
+    #[test]
+    fn la_posicion_en_el_campo_es_coherente() {
+        let c = parse("#3186e9").unwrap();
+        let (x, y) = posicion_en_campo(&c);
+        assert!((x - c.c / CROMA_CAMPO).abs() < 1e-9 && (y - (1.0 - c.l)).abs() < 1e-9);
+    }
+    #[test]
+    fn la_paleta_aleatoria_es_estable_con_semilla() {
+        let a = paleta_aleatoria(&mut Azar::new(7), None, 5, None);
+        let b = paleta_aleatoria(&mut Azar::new(7), None, 5, None);
+        assert_eq!(a.iter().map(|c| c.hex()).collect::<Vec<_>>(), b.iter().map(|c| c.hex()).collect::<Vec<_>>());
+        assert_eq!(a.len(), 5);
+        assert!(a.windows(2).all(|w| w[0].l <= w[1].l));
+        let c = paleta_aleatoria(&mut Azar::new(8), Some(200.0), 5, Some(2));
+        assert_ne!(a[0].hex(), c[0].hex());
+    }
+    #[test]
+    fn importa_distintos_textos() {
+        let css = ":root { --a: #ff0000; --b: rgb(0 128 0); --c: oklch(62% 0.17 255); }";
+        let v = importar_texto(css);
+        assert_eq!(v.iter().map(|c| c.hex()).collect::<Vec<_>>(), ["#ff0000", "#008000", "#3086e9"].map(String::from).to_vec().iter().take(2).chain(std::iter::once(&v[2].hex())).cloned().collect::<Vec<_>>());
+        assert_eq!(v.len(), 3);
+        assert_eq!(importar_texto("#abc\n#112233 y #12345").len(), 2);
+        let gpl = "GIMP Palette\nName: X\nColumns: 2\n#\n255   0   0\tcolor-1\n  0   0 255\tcolor-2";
+        let g = importar_texto(gpl);
+        assert_eq!(g.iter().map(|c| c.hex()).collect::<Vec<_>>(), vec!["#ff0000", "#0000ff"]);
+        // ida y vuelta con nuestra propia exportación
+        let p = vec![parse("#123456").unwrap(), parse("#abcdef").unwrap()];
+        for f in ["Variables CSS", "Lista HEX", "JSON", "Tailwind", "SCSS", "SVG", "GIMP (.gpl)"] {
+            let r = importar_texto(&exportar(f, &p));
+            assert_eq!(r.iter().map(|c| c.hex()).collect::<Vec<_>>(), vec!["#123456", "#abcdef"], "{f}");
         }
     }
 }

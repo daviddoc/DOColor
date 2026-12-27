@@ -4,6 +4,7 @@
 mod capture;
 mod color;
 mod desktop;
+mod editor;
 mod ipc;
 mod picker;
 mod portapapeles;
@@ -15,12 +16,14 @@ slint::include_modules!();
 #[derive(Clone, Copy)]
 pub enum Orden {
     Elegir,
+    Editor,
     Salir,
 }
 
 fn ejecutar(o: Orden) {
     let _ = slint::invoke_from_event_loop(move || match o {
         Orden::Elegir => picker::iniciar(),
+        Orden::Editor => editor::abrir(),
         Orden::Salir => {
             let _ = slint::quit_event_loop();
         }
@@ -51,13 +54,14 @@ fn atajo_global() {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("DOColor\n  --pick   toma un color de la pantalla y lo copia\n  (sin opciones: queda en la bandeja)");
+        println!("DOColor\n  --pick     toma un color de la pantalla y lo copia\n  --editor   abre el editor de color\n  (sin opciones: queda en la bandeja)");
         return;
     }
     let elegir = args.iter().any(|a| a == "--pick");
+    let editor = args.iter().any(|a| a == "--editor");
 
     // ya hay una copia en marcha: se le pasa la orden y se termina
-    if ipc::enviar(if elegir { "pick" } else { "hola" }) {
+    if ipc::enviar(if elegir { "pick" } else if editor { "editor" } else { "hola" }) {
         return;
     }
 
@@ -72,6 +76,7 @@ fn main() {
 
     ipc::escuchar(|orden| match orden.as_str() {
         "pick" => ejecutar(Orden::Elegir),
+        "editor" => ejecutar(Orden::Editor),
         _ => {
             let _ = slint::invoke_from_event_loop(|| {
                 toast::mostrar("DOColor está en la bandeja", "Ctrl+Alt+C o clic en el icono", slint::Color::from_rgb_u8(236, 72, 153), 2500)
@@ -83,6 +88,8 @@ fn main() {
 
     if elegir {
         picker::iniciar();
+    } else if editor {
+        editor::abrir();
     } else {
         toast::mostrar("DOColor está en la bandeja", "Ctrl+Alt+C o clic en el icono", slint::Color::from_rgb_u8(236, 72, 153), 2500);
     }

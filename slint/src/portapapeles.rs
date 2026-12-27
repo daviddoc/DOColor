@@ -14,3 +14,11 @@ pub fn copiar(texto: &str) {
         }
     }
 }
+
+pub fn leer() -> Option<String> {
+    let Ok(mut g) = CB.lock() else { return None };
+    if g.is_none() {
+        *g = arboard::Clipboard::new().ok();
+    }
+    g.as_mut()?.get_text().ok()
+}
