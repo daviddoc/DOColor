@@ -1,0 +1,66 @@
+name: Compilar DOColor (Rust + Slint)
+
+# Solo se ejecuta cuando se lanza a mano (pestaña Actions → Compilar DOColor (Rust + Slint) → Run workflow).
+on:
+  workflow_dispatch:
+    inputs:
+      windows:
+        description: "Compilar el .exe de Windows"
+        type: boolean
+        default: true
+      linux:
+        description: "Compilar el ejecutable de Linux"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: ${{ inputs.windows }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: slint
+      - name: Compilar
+        working-directory: slint
+        run: cargo build --release
+      - name: Preparar el archivo
+        run: Copy-Item slint/target/release/docolor.exe DOColor-nativo.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DOColor-nativo-windows
+          path: DOColor-nativo.exe
+          if-no-files-found: error
+
+  linux:
+    if: ${{ inputs.linux }}
+    # Se compila en una distribución más antigua para que el ejecutable valga también en las nuevas.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencias del sistema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxi-dev libxtst-dev libdbus-1-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: slint
+      - name: Compilar
+        working-directory: slint
+        run: cargo build --release
+      - name: Preparar el archivo
+        run: |
+          cp slint/target/release/docolor DOColor-nativo
+          chmod +x DOColor-nativo
+          tar czf DOColor-nativo-linux.tar.gz DOColor-nativo
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DOColor-nativo-linux
+          path: DOColor-nativo-linux.tar.gz
+          if-no-files-found: error

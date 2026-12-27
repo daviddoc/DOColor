@@ -2,4 +2,5 @@ build/
 node_modules/
 app/src-tauri/target/
 app/src-tauri/gen/
+slint/target/
 *.zip

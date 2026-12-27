@@ -1,0 +1,196 @@
+// Interfaz de DOColor (Slint). Fase 1: lupa del cuentagotas y aviso al copiar.
+
+export component PickerWindow inherits Window {
+    no-frame: true;
+    always-on-top: true;
+    title: "DOColor";
+    background: #000000;
+
+    in property <image> shot;
+    in property <image> loupe;
+    in property <int> grid: 15;
+    in property <string> hex: "#000000";
+    in property <string> info: "";
+    in property <color> swatch: #000000;
+    in property <length> lupa-x: 0px;
+    in property <length> lupa-y: 0px;
+
+    callback moved(length, length);
+    callback picked();
+    callback cancelled();
+    callback zoom(int);
+    callback nudge(int, int, bool);
+
+    property <length> box-w: 220px;
+    property <length> img-h: 220px;
+    property <length> box-h: root.img-h + 64px;
+    // la caja se coloca a la derecha y debajo del puntero; se voltea cerca de los bordes
+    property <length> bx: (root.lupa-x + 24px + root.box-w > root.width) ? root.lupa-x - 24px - root.box-w : root.lupa-x + 24px;
+    property <length> by: (root.lupa-y + 24px + root.box-h > root.height) ? root.lupa-y - 24px - root.box-h : root.lupa-y + 24px;
+
+    Image {
+        width: 100%;
+        height: 100%;
+        source: root.shot;
+        image-fit: fill;
+        image-rendering: pixelated;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: crosshair;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.move) {
+                root.moved(self.mouse-x, self.mouse-y);
+            }
+        }
+        clicked => { root.picked(); }
+        scroll-event(e) => {
+            if (e.delta-y != 0) {
+                root.zoom(e.delta-y > 0 ? 1 : -1);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    fs := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { root.cancelled(); return accept; }
+            if (e.text == Key.Return) { root.picked(); return accept; }
+            if (e.text == Key.LeftArrow) { root.nudge(-1, 0, e.modifiers.shift); return accept; }
+            if (e.text == Key.RightArrow) { root.nudge(1, 0, e.modifiers.shift); return accept; }
+            if (e.text == Key.UpArrow) { root.nudge(0, -1, e.modifiers.shift); return accept; }
+            if (e.text == Key.DownArrow) { root.nudge(0, 1, e.modifiers.shift); return accept; }
+            return reject;
+        }
+    }
+
+    // caja de la lupa
+    if ta.has-hover : Rectangle {
+        x: root.bx;
+        y: root.by;
+        width: root.box-w;
+        height: root.box-h;
+        background: #101114;
+        border-width: 1px;
+        border-color: #ffffff;
+        border-radius: 6px;
+        clip: true;
+
+        Image {
+            x: 0px;
+            y: 0px;
+            width: root.box-w;
+            height: root.img-h;
+            source: root.loupe;
+            image-rendering: pixelated;
+            image-fit: fill;
+        }
+        // celda central
+        Rectangle {
+            x: (root.box-w - root.box-w / root.grid) / 2;
+            y: (root.img-h - root.img-h / root.grid) / 2;
+            width: root.box-w / root.grid;
+            height: root.img-h / root.grid;
+            border-width: 2px;
+            border-color: #ffffff;
+            Rectangle { border-width: 1px; border-color: #000000; }
+        }
+        Rectangle {
+            y: root.img-h;
+            height: 64px;
+            width: 100%;
+            background: #101114;
+            Rectangle {
+                x: 10px;
+                y: 9px;
+                width: 22px;
+                height: 22px;
+                border-radius: 4px;
+                background: root.swatch;
+                border-width: 1px;
+                border-color: #ffffff80;
+            }
+            Text {
+                x: 42px;
+                y: 6px;
+                text: root.hex;
+                color: #ffffff;
+                font-size: 17px;
+                font-weight: 700;
+                font-family: "DejaVu Sans Mono";
+            }
+            Text {
+                x: 10px;
+                y: 34px;
+                width: root.box-w - 20px;
+                wrap: word-wrap;
+                text: root.info;
+                color: #b8bcc6;
+                font-size: 11px;
+                font-family: "DejaVu Sans Mono";
+            }
+        }
+    }
+
+    if ta.has-hover : Rectangle {
+        x: (root.width - self.width) / 2;
+        y: root.height - 44px;
+        width: hint.preferred-width + 24px;
+        height: 28px;
+        background: #000000d0;
+        border-radius: 6px;
+        hint := Text {
+            text: "Clic o Intro: elegir  ·  Flechas: 1 píxel (Mayús, 10)  ·  Rueda: zoom  ·  Esc: cancelar";
+            color: #ffffff;
+            font-size: 12px;
+        }
+    }
+
+    init => { fs.focus(); }
+}
+
+export component ToastWindow inherits Window {
+    no-frame: true;
+    always-on-top: true;
+    title: "DOColor";
+    width: 300px;
+    height: 64px;
+    background: #101114;
+
+    in property <string> title-text: "";
+    in property <string> sub-text: "";
+    in property <color> swatch: #ec4899;
+
+    Rectangle {
+        border-width: 1px;
+        border-color: #ffffff30;
+        border-radius: 8px;
+    }
+    Rectangle {
+        x: 14px;
+        y: 14px;
+        width: 36px;
+        height: 36px;
+        border-radius: 6px;
+        background: root.swatch;
+        border-width: 1px;
+        border-color: #ffffff80;
+    }
+    Text {
+        x: 64px;
+        y: 12px;
+        text: root.title-text;
+        color: #ffffff;
+        font-size: 17px;
+        font-weight: 700;
+        font-family: "DejaVu Sans Mono";
+    }
+    Text {
+        x: 64px;
+        y: 36px;
+        text: root.sub-text;
+        color: #b8bcc6;
+        font-size: 12px;
+    }
+}
