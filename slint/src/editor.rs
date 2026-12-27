@@ -2,7 +2,7 @@
 use crate::color::{self, Azar, Color, Espacio, Rueda};
 use crate::gradiente::{self, Punto, Suavizado, Tipo, SUAVIZADOS};
 use crate::imagen::{self, Img};
-use crate::{Derivado, EditorWindow, Fila, Muestra, PuntoG};
+use crate::{Chequeo, Derivado, EditorWindow, Fila, Muestra, PuntoG, Rol};
 use slint::{ComponentHandle, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 use std::cell::RefCell;
 use std::time::Duration;
@@ -20,6 +20,10 @@ struct Estado {
     pantalla: i32,
     formato: usize,
     exportar: bool,
+    vista: bool,
+    pv_oscuro: bool,
+    pv_vision: usize,
+    pv_forzar: [Option<usize>; 3],
     armonia: usize, // 0 = automática
     azar: Azar,
     tono_pintado: f64,
@@ -74,6 +78,10 @@ fn cargar() -> Estado {
         pantalla: 0,
         formato: 0,
         exportar: false,
+        vista: false,
+        pv_oscuro: false,
+        pv_vision: 0,
+        pv_forzar: [None; 3],
         armonia: 0,
         azar: Azar::de_reloj(),
         tono_pintado: -1.0,
@@ -215,6 +223,9 @@ fn refrescar() {
         let cols: Vec<Color> = pal.iter().map(|p| p.0).collect();
         w.set_exportar_texto(color::exportar(color::FORMATOS_EXPORTAR[formato], &cols).into());
     });
+    if pantalla == 1 {
+        refrescar_vista();
+    }
     match pantalla {
         2 => refrescar_grad(),
         3 => refrescar_img(),
@@ -224,6 +235,42 @@ fn refrescar() {
 
 fn imagen_rgba(v: &[u8], w: usize, h: usize) -> slint::Image {
     imagen(v, w, h)
+}
+
+fn refrescar_vista() {
+    let (pal, oscuro, vision, forzar, abierta) = estado(|e| (e.pal.iter().map(|p| p.0).collect::<Vec<Color>>(), e.pv_oscuro, e.pv_vision, e.pv_forzar, e.vista));
+    ui(|w| w.set_vista_abierta(abierta));
+    if !abierta {
+        return;
+    }
+    let Some(r) = color::asignar_roles(&pal, oscuro, forzar) else { return };
+    let v = color::VISIONES[vision];
+    let sim = |c: &Color| color::simular(c, v);
+    let enc = |c: &Color| {
+        let [a, b, d] = color::color_encima(c);
+        slint::Color::from_rgb_u8(a, b, d)
+    };
+    let comas = |x: f64| format!("{x:.1}").replace('.', ",");
+    let checks: Vec<Chequeo> = color::comprobar_roles(&r)
+        .into_iter()
+        .map(|(n, ratio, min, idx)| Chequeo { nombre: n.into(), valor: format!("{} : 1", comas(ratio)).into(), ok: ratio >= min, arreglable: idx.is_some() })
+        .collect();
+    let roles = [("Fondo", r.fondo), ("Texto", r.texto), ("Acento", r.acento)];
+    ui(|w| {
+        w.set_pv_modo(oscuro as i32);
+        w.set_pv_vision(vision as i32);
+        w.set_pv_fondo(rgb(&sim(&r.fondo)));
+        w.set_pv_superficie(rgb(&sim(&r.superficie)));
+        w.set_pv_texto(rgb(&sim(&r.texto)));
+        w.set_pv_texto2(rgb(&sim(&r.texto2)));
+        w.set_pv_acento(rgb(&sim(&r.acento)));
+        w.set_pv_acento2(rgb(&sim(&r.acento2)));
+        w.set_pv_borde(rgb(&sim(&r.borde)));
+        w.set_pv_sobre_acento(rgb(&sim(&r.sobre_acento)));
+        w.set_pv_sobre_acento2(enc(&sim(&r.acento2)));
+        w.set_pv_checks(ModelRc::new(VecModel::from(checks)));
+        w.set_pv_roles(ModelRc::new(VecModel::from(roles.iter().map(|(n, c)| Rol { nombre: (*n).into(), color: rgb(&sim(c)), texto: enc(&sim(c)) }).collect::<Vec<_>>())));
+    });
 }
 
 fn refrescar_grad() {
@@ -853,8 +900,52 @@ fn conectar(w: &EditorWindow) {
     });
     w.on_pal_cuentagotas(|| cuentagotas_a(al_elegir_para_paleta));
     w.on_exportar_alternar(|| {
-        estado(|e| e.exportar = !e.exportar);
+        estado(|e| {
+            e.exportar = !e.exportar;
+            if e.exportar {
+                e.vista = false;
+            }
+        });
         refrescar();
+    });
+    w.on_vista_alternar(|| {
+        estado(|e| {
+            e.vista = !e.vista;
+            if e.vista {
+                e.exportar = false;
+            }
+        });
+        refrescar();
+    });
+    w.on_pv_modo_elegir(|i| {
+        estado(|e| e.pv_oscuro = i == 1);
+        refrescar();
+    });
+    w.on_pv_vision_elegir(|i| {
+        estado(|e| e.pv_vision = i as usize);
+        refrescar();
+    });
+    w.on_pv_rol(|i| {
+        let (pal, oscuro, forzar) = estado(|e| (e.pal.iter().map(|p| p.0).collect::<Vec<Color>>(), e.pv_oscuro, e.pv_forzar));
+        if let Some(r) = color::asignar_roles(&pal, oscuro, forzar) {
+            let i = i as usize;
+            if i < 3 && !pal.is_empty() {
+                let siguiente = (r.idx[i] + 1) % pal.len();
+                estado(|e| e.pv_forzar[i] = Some(siguiente));
+            }
+        }
+        refrescar();
+    });
+    w.on_pv_arreglar(|i| {
+        let (pal, oscuro, forzar) = estado(|e| (e.pal.iter().map(|p| p.0).collect::<Vec<Color>>(), e.pv_oscuro, e.pv_forzar));
+        let Some(r) = color::asignar_roles(&pal, oscuro, forzar) else { return };
+        if let Some((_, _, min, Some(pi))) = color::comprobar_roles(&r).get(i as usize).copied() {
+            let nuevo = color::arreglar_contraste(&pal[pi], &r.fondo, min);
+            estado(|e| e.pal[pi].0 = nuevo);
+            guardar();
+            refrescar();
+            aviso("Color ajustado para que se lea bien");
+        }
     });
     w.on_exportar_formato(|i| {
         estado(|e| e.formato = i as usize);

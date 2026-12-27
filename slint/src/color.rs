@@ -499,6 +499,124 @@ pub fn importar_texto(txt: &str) -> Vec<Color> {
     out
 }
 
+// =====================================================================
+// Daltonismo y roles de color para la vista previa
+// =====================================================================
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Vision {
+    Normal,
+    Protanopia,
+    Deuteranopia,
+    Tritanopia,
+    Acromatopsia,
+}
+pub const VISIONES: [Vision; 5] = [Vision::Normal, Vision::Protanopia, Vision::Deuteranopia, Vision::Tritanopia, Vision::Acromatopsia];
+
+const M_PROTAN: [f64; 9] = [0.152286, 1.052583, -0.204868, 0.114503, 0.786281, 0.099216, -0.003882, -0.048116, 1.051998];
+const M_DEUTAN: [f64; 9] = [0.367322, 0.860646, -0.227968, 0.280085, 0.672501, 0.047413, -0.011820, 0.042940, 0.968881];
+const M_TRITAN: [f64; 9] = [1.255528, -0.076749, -0.178779, -0.078411, 0.930809, 0.147602, 0.004733, 0.691367, 0.303900];
+
+/// Cómo se ve el color con esa forma de daltonismo (Machado 2009, severidad máxima).
+pub fn simular(c: &Color, v: Vision) -> Color {
+    let rgb = to_srgb(c.l, c.c, c.h).map(s2l);
+    let o = match v {
+        Vision::Normal => return *c,
+        Vision::Acromatopsia => {
+            let y = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+            [y, y, y]
+        }
+        Vision::Protanopia => mul(&M_PROTAN, rgb),
+        Vision::Deuteranopia => mul(&M_DEUTAN, rgb),
+        Vision::Tritanopia => mul(&M_TRITAN, rgb),
+    };
+    let s = o.map(|x| l2s(clamp(x, 0.0, 1.0)));
+    let mut n = from_srgb(s[0], s[1], s[2]);
+    n.a = c.a;
+    n
+}
+
+/// Mueve la luminosidad lo justo para llegar al contraste mínimo contra `bg`.
+pub fn arreglar_contraste(fg: &Color, bg: &Color, min: f64) -> Color {
+    let dir = if rel_lum(bg) > 0.4 { -1.0 } else { 1.0 };
+    let mut c = *fg;
+    for _ in 0..120 {
+        if contraste(&c, bg) >= min {
+            break;
+        }
+        c.l = clamp(c.l + dir * 0.01, 0.0, 1.0);
+        if c.l <= 0.0 || c.l >= 1.0 {
+            break;
+        }
+    }
+    c
+}
+
+/// Papel que juega cada color de la paleta en una página de ejemplo.
+#[derive(Clone, Copy, Debug)]
+pub struct Roles {
+    pub fondo: Color,
+    pub superficie: Color,
+    pub texto: Color,
+    pub texto2: Color,
+    pub acento: Color,
+    pub acento2: Color,
+    pub borde: Color,
+    pub sobre_acento: Color,
+    /// Índices de la paleta para fondo, texto y acento.
+    pub idx: [usize; 3],
+}
+
+/// Reparte los colores: fondo y texto por luminosidad, acento por croma. `forzar` permite cambiar a mano cada uno.
+pub fn asignar_roles(pal: &[Color], oscuro: bool, forzar: [Option<usize>; 3]) -> Option<Roles> {
+    if pal.is_empty() {
+        return None;
+    }
+    let n = pal.len();
+    let mut por_l: Vec<usize> = (0..n).collect();
+    por_l.sort_by(|&a, &b| pal[a].l.partial_cmp(&pal[b].l).unwrap());
+    let (claro, oscuro_i) = (*por_l.last().unwrap(), por_l[0]);
+    let (mut f, mut t) = if oscuro { (oscuro_i, claro) } else { (claro, oscuro_i) };
+    if let Some(i) = forzar[0].filter(|&i| i < n) {
+        f = i;
+    }
+    if let Some(i) = forzar[1].filter(|&i| i < n) {
+        t = i;
+    }
+    let mut por_c: Vec<usize> = (0..n).filter(|&i| i != f && i != t).collect();
+    if por_c.is_empty() {
+        por_c = (0..n).collect();
+    }
+    por_c.sort_by(|&a, &b| pal[b].c.partial_cmp(&pal[a].c).unwrap());
+    let a = forzar[2].filter(|&i| i < n).unwrap_or(por_c[0]);
+    let fondo = pal[f];
+    let texto = if n == 1 { if rel_lum(&fondo) > 0.4 { Color::new(0.2, 0.0, 0.0) } else { Color::new(0.95, 0.0, 0.0) } } else { pal[t] };
+    let acento = pal[a];
+    let acento2 = por_c.iter().find(|&&i| i != a && (pal[i].h - acento.h).abs() > 25.0).map(|&i| pal[i]).unwrap_or_else(|| acento.con_tono(45.0));
+    let [sr, sg, sb] = color_encima(&acento);
+    let sobre = from_srgb(sr as f64 / 255.0, sg as f64 / 255.0, sb as f64 / 255.0);
+    Some(Roles {
+        fondo,
+        superficie: mezclar(&fondo, &texto, 0.06),
+        texto,
+        texto2: mezclar(&texto, &fondo, 0.38),
+        acento,
+        acento2,
+        borde: mezclar(&fondo, &texto, 0.18),
+        sobre_acento: sobre,
+        idx: [f, t, a],
+    })
+}
+
+/// Comprobaciones de legibilidad de los roles: (nombre, contraste, mínimo, índice de paleta que se puede ajustar).
+pub fn comprobar_roles(r: &Roles) -> Vec<(&'static str, f64, f64, Option<usize>)> {
+    vec![
+        ("Texto sobre el fondo", contraste(&r.texto, &r.fondo), 4.5, Some(r.idx[1])),
+        ("Enlaces y acento sobre el fondo", contraste(&r.acento, &r.fondo), 4.5, Some(r.idx[2])),
+        ("Texto de los botones", contraste(&r.sobre_acento, &r.acento), 4.5, None),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -846,5 +964,55 @@ mod tests_editor {
             let r = importar_texto(&exportar(f, &p));
             assert_eq!(r.iter().map(|c| c.hex()).collect::<Vec<_>>(), vec!["#123456", "#abcdef"], "{f}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests_vision {
+    use super::*;
+
+    #[test]
+    fn normal_no_cambia_y_acromatopsia_da_gris() {
+        let c = parse("#3186e9").unwrap();
+        assert_eq!(simular(&c, Vision::Normal).hex(), c.hex());
+        let g = simular(&c, Vision::Acromatopsia).rgb();
+        assert!(g[0] == g[1] && g[1] == g[2], "{g:?}");
+    }
+    #[test]
+    fn rojo_y_verde_se_acercan_con_deuteranopia() {
+        let (r, v) = (parse("#ff0000").unwrap(), parse("#00a000").unwrap());
+        let antes = (r.l - v.l).abs() + (r.h - v.h).abs() / 360.0;
+        let (rs, vs) = (simular(&r, Vision::Deuteranopia), simular(&v, Vision::Deuteranopia));
+        let d = |a: &Color, b: &Color| ((a.l - b.l).powi(2) + (a.c * a.h.to_radians().cos() - b.c * b.h.to_radians().cos()).powi(2) + (a.c * a.h.to_radians().sin() - b.c * b.h.to_radians().sin()).powi(2)).sqrt();
+        assert!(d(&rs, &vs) < d(&r, &v), "se parecen más: {antes}");
+    }
+    #[test]
+    fn arreglar_contraste_llega_al_minimo_cambiando_poco_el_tono() {
+        let fondo = parse("#f4f1ea").unwrap();
+        let gris = parse("#b0b0b0").unwrap();
+        assert!(contraste(&gris, &fondo) < 4.5);
+        let a = arreglar_contraste(&gris, &fondo, 4.5);
+        assert!(contraste(&a, &fondo) >= 4.5);
+        assert!((a.h - gris.h).abs() < 1.0 || a.c < 0.01);
+        // si ya cumple, no se toca
+        let negro = parse("#111111").unwrap();
+        assert_eq!(arreglar_contraste(&negro, &fondo, 4.5).hex(), negro.hex());
+    }
+    #[test]
+    fn roles_en_claro_y_oscuro() {
+        let pal: Vec<Color> = ["#1d3557", "#457b9d", "#a8dadc", "#f1faee", "#e63946"].iter().map(|h| parse(h).unwrap()).collect();
+        let c = asignar_roles(&pal, false, [None; 3]).unwrap();
+        assert_eq!(c.fondo.hex(), "#f1faee");
+        assert_eq!(c.texto.hex(), "#1d3557");
+        assert_eq!(c.acento.hex(), "#e63946");
+        let o = asignar_roles(&pal, true, [None; 3]).unwrap();
+        assert_eq!(o.fondo.hex(), "#1d3557");
+        assert_eq!(o.texto.hex(), "#f1faee");
+        // forzar el acento a mano
+        let f = asignar_roles(&pal, false, [None, None, Some(1)]).unwrap();
+        assert_eq!(f.acento.hex(), "#457b9d");
+        assert!(asignar_roles(&[], false, [None; 3]).is_none());
+        assert_eq!(comprobar_roles(&c).len(), 3);
+        assert!(asignar_roles(&pal[..1], false, [None; 3]).is_some());
     }
 }
