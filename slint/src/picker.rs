@@ -30,6 +30,11 @@ thread_local! {
 
 /// Gancho de creación de ventanas: la siguiente ventana de lupa nace a pantalla completa en su monitor.
 pub fn atributos_ventana(a: slint::winit_030::winit::window::WindowAttributes) -> slint::winit_030::winit::window::WindowAttributes {
+    // icono de la ventana (X11 y Windows; en Wayland lo pone el .desktop)
+    let a = match capture::decode_png(include_bytes!("../../icons/desktop/icon-64.png")).ok().and_then(|d| slint::winit_030::winit::window::Icon::from_rgba(d.rgba, d.w, d.h).ok()) {
+        Some(i) => a.with_window_icon(Some(i)),
+        None => a,
+    };
     match COLA_MONITORES.with(|c| c.borrow_mut().pop_front()) {
         Some(m) => a.with_fullscreen(Some(Fullscreen::Borderless(Some(m)))),
         None => a,

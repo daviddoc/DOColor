@@ -11,11 +11,35 @@ pub fn asegurar_entrada() {
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var("HOME").ok().map(|h| std::path::Path::new(&h).join(".local/share")));
     let Some(data) = data else { return };
-    let icon_dir = data.join("icons/hicolor/512x512/apps");
-    let icon = icon_dir.join("es.doc.docolor.png");
-    if std::fs::metadata(&icon).map(|m| m.len() as usize != ICONO.len()).unwrap_or(true) {
-        let _ = std::fs::create_dir_all(&icon_dir);
-        let _ = std::fs::write(&icon, ICONO);
+    // el icono en varios tamaños; se reescribe si el contenido cambia (no solo el tamaño del archivo)
+    const ICONOS: [(&str, &[u8]); 6] = [
+        ("32x32", include_bytes!("../../icons/desktop/icon-32.png")),
+        ("48x48", include_bytes!("../../icons/desktop/icon-48.png")),
+        ("64x64", include_bytes!("../../icons/desktop/icon-64.png")),
+        ("128x128", include_bytes!("../../icons/desktop/icon-128.png")),
+        ("256x256", include_bytes!("../../icons/desktop/icon-256.png")),
+        ("512x512", ICONO),
+    ];
+    let mut cambiado = false;
+    for (tam, bytes) in ICONOS {
+        let dir = data.join("icons/hicolor").join(tam).join("apps");
+        let icon = dir.join("es.doc.docolor.png");
+        if std::fs::read(&icon).map(|c| c != bytes).unwrap_or(true) {
+            let _ = std::fs::create_dir_all(&dir);
+            cambiado |= std::fs::write(&icon, bytes).is_ok();
+        }
+    }
+    if cambiado {
+        // que Plasma y los gestores de iconos vean el cambio
+        if let Ok(f) = std::fs::File::open(data.join("icons/hicolor")) {
+            let _ = f.set_modified(std::time::SystemTime::now());
+        }
+        let _ = std::process::Command::new("gtk-update-icon-cache")
+            .args(["-f", "-t"])
+            .arg(data.join("icons/hicolor"))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
     }
     let exe = exe.to_string_lossy().replace('%', "%%");
     let entry = format!(
@@ -23,9 +47,10 @@ pub fn asegurar_entrada() {
     );
     let apps = data.join("applications");
     let file = apps.join("es.doc.docolor.desktop");
-    if std::fs::read_to_string(&file).map(|c| c != entry).unwrap_or(true) {
+    let entrada_nueva = std::fs::read_to_string(&file).map(|c| c != entry).unwrap_or(true);
+    if entrada_nueva || cambiado {
         let _ = std::fs::create_dir_all(&apps);
-        if std::fs::write(&file, entry).is_ok() {
+        if !entrada_nueva || std::fs::write(&file, entry).is_ok() {
             // Plasma: refrescar su base de aplicaciones para que KWin vea la autorización de capturas
             for bin in ["kbuildsycoca6", "kbuildsycoca5"] {
                 if std::process::Command::new(bin)
