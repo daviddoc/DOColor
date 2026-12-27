@@ -206,12 +206,15 @@ fn salidas_conectadas() -> Vec<String> {
 #[cfg(target_os = "linux")]
 async fn capture_kwin_pantallas() -> Result<Vec<Mon>, String> {
     let mut out = Vec::new();
-    for n in salidas_conectadas() {
-        if let Ok(d) = kwin_llamar(Some(&n)).await {
-            out.push(Mon { nombre: Some(n), rect: [0, 0, d.w as i32, d.h as i32], w: d.w, h: d.h, rgba: d.rgba });
+    let salidas = salidas_conectadas();
+    for n in &salidas {
+        match kwin_llamar(Some(n)).await {
+            Ok(d) => out.push(Mon { nombre: Some(n.clone()), rect: [0, 0, d.w as i32, d.h as i32], w: d.w, h: d.h, rgba: d.rgba }),
+            Err(e) => return Err(format!("KWin no capturó {n}: {e}")),
         }
     }
-    if out.is_empty() { Err("KWin no devolvió ninguna pantalla".into()) } else { Ok(out) }
+    // si no se sabe cuántas pantallas hay o falta alguna, se usa la captura del escritorio entero
+    if out.len() < 2 { Err("una sola pantalla o ninguna: se usa el escritorio completo".into()) } else { Ok(out) }
 }
 
 #[cfg(target_os = "linux")]

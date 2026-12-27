@@ -100,8 +100,7 @@ fn main() {
         editor::abrir_imagen(&r);
     } else if editor {
         editor::abrir();
-    } else {
-        toast::mostrar("DOColor está en la bandeja", "Ctrl+Alt+C o clic en el icono", slint::Color::from_rgb_u8(236, 72, 153), 2500);
     }
+    // en modo bandeja no se crea ninguna ventana hasta que se necesite (ahorra los búferes de Wayland)
     slint::run_event_loop_until_quit().expect("error en el bucle de eventos");
 }

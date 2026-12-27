@@ -74,31 +74,38 @@ fn a_pantallas(c: Captured, mons: &[(MonitorHandle, [i32; 4])]) -> Vec<(usize, S
             .map(|(i, r)| (i, buffer(r[2], r[3], &capture::crop(&d, r))))
             .collect(),
         Captured::Monitors(v) => {
-            // cada captura se empareja con el monitor cuya posición esté más cerca
-            let mut fuera = Vec::new();
-            for Mon { nombre, rect, w, h, rgba } in v {
-                // primero por nombre de salida; si no, por posición o, en su defecto, por tamaño de imagen
-                let por_nombre = nombre.as_ref().and_then(|n| mons.iter().position(|m| m.0.name().as_deref() == Some(n.as_str())));
-                let i = por_nombre.unwrap_or_else(|| {
-                    if nombre.is_some() {
-                        rects
-                            .iter()
-                            .enumerate()
-                            .min_by_key(|(_, r)| ((r[2] as i64 * r[3] as i64) - (w as i64 * h as i64)).abs())
-                            .map(|(i, _)| i)
-                            .unwrap_or(0)
-                    } else {
-                        rects
-                            .iter()
-                            .enumerate()
-                            .min_by_key(|(_, r)| (r[0] - rect[0]).abs() + (r[1] - rect[1]).abs())
-                            .map(|(i, _)| i)
-                            .unwrap_or(0)
-                    }
-                });
-                fuera.push((i, buffer(w, h, &rgba)));
+            // cada captura va a un monitor distinto: primero por nombre de salida y,
+            // lo que no case, al monitor libre de tamaño más parecido (o, si empatan, por orden de posición)
+            let mut libres: Vec<usize> = (0..rects.len()).collect();
+            libres.sort_by_key(|&i| (rects[i][0], rects[i][1]));
+            let mut hechos: Vec<(usize, Mon)> = Vec::new();
+            let mut sin_pareja: Vec<Mon> = Vec::new();
+            for m in v {
+                let por_nombre = m.nombre.as_ref().and_then(|n| libres.iter().position(|&i| mons[i].0.name().as_deref() == Some(n.as_str())));
+                match por_nombre {
+                    Some(k) => hechos.push((libres.remove(k), m)),
+                    None => sin_pareja.push(m),
+                }
             }
-            fuera
+            for m in sin_pareja {
+                let k = if m.nombre.is_some() {
+                    libres
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|(_, &i)| ((rects[i][2] as i64 * rects[i][3] as i64) - (m.w as i64 * m.h as i64)).abs())
+                        .map(|(k, _)| k)
+                } else {
+                    libres
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|(_, &i)| (rects[i][0] - m.rect[0]).abs() + (rects[i][1] - m.rect[1]).abs())
+                        .map(|(k, _)| k)
+                };
+                if let Some(k) = k {
+                    hechos.push((libres.remove(k), m));
+                }
+            }
+            hechos.into_iter().map(|(i, Mon { w, h, rgba, .. })| (i, buffer(w, h, &rgba))).collect()
         }
     }
 }
