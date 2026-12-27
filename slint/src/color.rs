@@ -1,0 +1,665 @@
+//! Núcleo de color de DOColor. Estado interno en OKLCH {l, c, h, a}.
+//! Portado de `src/color.js` (versión HTML) con las mismas fórmulas y pruebas.
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Color {
+    pub l: f64,
+    pub c: f64,
+    pub h: f64,
+    pub a: f64,
+}
+
+type V3 = [f64; 3];
+
+fn clamp(x: f64, a: f64, b: f64) -> f64 {
+    x.max(a).min(b)
+}
+fn modulo(x: f64, n: f64) -> f64 {
+    ((x % n) + n) % n
+}
+fn s2l(c: f64) -> f64 {
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+fn l2s(c: f64) -> f64 {
+    if c <= 0.0031308 { 12.92 * c } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+}
+fn mul(m: &[f64; 9], v: V3) -> V3 {
+    [
+        m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
+        m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
+        m[6] * v[0] + m[7] * v[1] + m[8] * v[2],
+    ]
+}
+fn mm(a: &[f64; 9], b: &[f64; 9]) -> [f64; 9] {
+    let mut r = [0.0; 9];
+    for i in 0..3 {
+        for j in 0..3 {
+            r[i * 3 + j] = a[i * 3] * b[j] + a[i * 3 + 1] * b[3 + j] + a[i * 3 + 2] * b[6 + j];
+        }
+    }
+    r
+}
+
+const M_SRGB_XYZ: [f64; 9] = [0.4124564, 0.3575761, 0.1804375, 0.2126729, 0.7151522, 0.0721750, 0.0193339, 0.1191920, 0.9503041];
+const M_XYZ_P3: [f64; 9] = [2.4934969119, -0.9313836179, -0.4027107845, -0.8294889696, 1.7626640603, 0.0236246858, 0.0358458302, -0.0761723893, 0.9568845240];
+const M_BRADFORD: [f64; 9] = [1.0479298208, 0.0229467933, -0.0501922295, 0.0296278157, 0.9904344846, -0.0170738250, -0.0092430582, 0.0150551449, 0.7518742900];
+
+fn oklab_to_lin(l: f64, a: f64, b: f64) -> V3 {
+    let ll = (l + 0.3963377774 * a + 0.2158037573 * b).powi(3);
+    let m = (l - 0.1055613458 * a - 0.0638541728 * b).powi(3);
+    let s = (l - 0.0894841775 * a - 1.2914855480 * b).powi(3);
+    [
+        4.0767416621 * ll - 3.3077115913 * m + 0.2309699292 * s,
+        -1.2684380046 * ll + 2.6097574011 * m - 0.3413193965 * s,
+        -0.0041960863 * ll - 0.7034186147 * m + 1.7076147010 * s,
+    ]
+}
+fn lin_to_oklab(r: f64, g: f64, b: f64) -> V3 {
+    let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt();
+    let m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b).cbrt();
+    let s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b).cbrt();
+    [
+        0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+        1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+        0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+    ]
+}
+fn lch_to_lab(l: f64, c: f64, h: f64) -> V3 {
+    [l, c * h.to_radians().cos(), c * h.to_radians().sin()]
+}
+fn lab_to_lch(l: f64, a: f64, b: f64) -> V3 {
+    let c = a.hypot(b);
+    [l, c, if c < 1e-5 { 0.0 } else { modulo(b.atan2(a).to_degrees(), 360.0) }]
+}
+fn oklch_to_lin(l: f64, c: f64, h: f64) -> V3 {
+    let [l, a, b] = lch_to_lab(l, c, h);
+    oklab_to_lin(l, a, b)
+}
+fn in_gamut(v: V3, e: f64) -> bool {
+    v.iter().all(|&x| x >= -e && x <= 1.0 + e)
+}
+fn lin_to_p3(v: V3) -> V3 {
+    mul(&mm(&M_XYZ_P3, &M_SRGB_XYZ), v)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Espacio {
+    Srgb,
+    P3,
+}
+
+/// Croma máxima visible en sRGB o P3 para una luminosidad y un tono.
+/// Se barre desde el gris hasta la primera salida, para ignorar las «islas» de los azules oscuros.
+pub fn max_chroma(l: f64, h: f64, esp: Espacio) -> f64 {
+    if l <= 0.0 || l >= 1.0 {
+        return 0.0;
+    }
+    let ok = |c: f64| {
+        let mut v = oklch_to_lin(l, c, h);
+        if esp == Espacio::P3 {
+            v = lin_to_p3(v);
+        }
+        in_gamut(v, 0.0)
+    };
+    let (mut lo, mut hi) = (0.0, 0.45);
+    let mut c = 0.005;
+    while c < 0.4501 {
+        if ok(c) {
+            lo = c;
+        } else {
+            hi = c;
+            break;
+        }
+        c += 0.005;
+    }
+    for _ in 0..12 {
+        let mid = (lo + hi) / 2.0;
+        if ok(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+/// Reduce el croma hasta caber en sRGB; devuelve sRGB 0..1.
+pub fn to_srgb(l: f64, c: f64, h: f64) -> V3 {
+    let l = clamp(l, 0.0, 1.0);
+    let mut v = oklch_to_lin(l, c, h);
+    if !in_gamut(v, 1e-4) {
+        let (mut lo, mut hi) = (0.0, c);
+        for _ in 0..18 {
+            let mid = (lo + hi) / 2.0;
+            if in_gamut(oklch_to_lin(l, mid, h), 1e-4) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        v = oklch_to_lin(l, lo, h);
+    }
+    v.map(|x| clamp(l2s(clamp(x, 0.0, 1.0)), 0.0, 1.0))
+}
+
+pub fn from_srgb(r: f64, g: f64, b: f64) -> Color {
+    let [l, a, bb] = lin_to_oklab(s2l(r), s2l(g), s2l(b));
+    let [l, c, h] = lab_to_lch(l, a, bb);
+    Color { l, c: if c < 2e-4 { 0.0 } else { c }, h, a: 1.0 }
+}
+
+impl Color {
+    pub fn new(l: f64, c: f64, h: f64) -> Self {
+        Color { l, c, h, a: 1.0 }
+    }
+    pub fn rgb(&self) -> [u8; 3] {
+        to_srgb(self.l, self.c, self.h).map(|x| (clamp(x, 0.0, 1.0) * 255.0).round() as u8)
+    }
+    pub fn hex(&self) -> String {
+        let [r, g, b] = self.rgb();
+        format!("#{r:02x}{g:02x}{b:02x}")
+    }
+    pub fn fuera_de_srgb(&self) -> bool {
+        !in_gamut(oklch_to_lin(self.l, self.c, self.h), 5e-4)
+    }
+    pub fn css(&self) -> String {
+        format!("oklch({}% {} {})", fx(self.l * 100.0, 2), fx(self.c, 4), fx(self.h, 2))
+    }
+    pub fn con_tono(&self, dh: f64) -> Color {
+        Color { h: modulo(self.h + dh, 360.0), ..*self }
+    }
+}
+
+fn rgb_to_hsl(r: f64, g: f64, b: f64) -> V3 {
+    let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+    let d = mx - mn;
+    let l = (mx + mn) / 2.0;
+    let (mut h, mut s) = (0.0, 0.0);
+    if d != 0.0 {
+        s = d / (1.0 - (2.0 * l - 1.0).abs());
+        h = if mx == r { ((g - b) / d) % 6.0 } else if mx == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 };
+        h = modulo(h * 60.0, 360.0);
+    }
+    [h, s, l]
+}
+fn rgb_to_hsv(r: f64, g: f64, b: f64) -> V3 {
+    let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+    let [h, _, _] = rgb_to_hsl(r, g, b);
+    [h, if mx > 0.0 { (mx - mn) / mx } else { 0.0 }, mx]
+}
+fn hsl_to_rgb(h: f64, s: f64, l: f64) -> V3 {
+    let k = |n: f64| modulo(n + h / 30.0, 12.0);
+    let a = s * l.min(1.0 - l);
+    let f = |n: f64| l - a * (-1.0f64).max((k(n) - 3.0).min((9.0 - k(n)).min(1.0)));
+    [f(0.0), f(8.0), f(4.0)]
+}
+fn rgb_to_lab(r: f64, g: f64, b: f64) -> V3 {
+    let [x, y, z] = mul(&M_BRADFORD, mul(&M_SRGB_XYZ, [s2l(r), s2l(g), s2l(b)]));
+    let w = [0.96422, 1.0, 0.82521];
+    let f = |t: f64| if t > 216.0 / 24389.0 { t.cbrt() } else { (24389.0 / 27.0 * t + 16.0) / 116.0 };
+    let (fx_, fy, fz) = (f(x / w[0]), f(y / w[1]), f(z / w[2]));
+    [116.0 * fy - 16.0, 500.0 * (fx_ - fy), 200.0 * (fy - fz)]
+}
+
+/// Número con `d` decimales, sin ceros sobrantes (y sin «-0»).
+pub fn fx(n: f64, d: usize) -> String {
+    let s = format!("{n:.d$}");
+    let s = if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s };
+    if s == "-0" { "0".into() } else { s }
+}
+
+/// Todas las representaciones del color: (nombre, texto).
+pub fn formatos(c: &Color) -> Vec<(&'static str, String)> {
+    let rgb = to_srgb(c.l, c.c, c.h);
+    let [r8, g8, b8] = c.rgb();
+    let [h, s, l] = rgb_to_hsl(rgb[0], rgb[1], rgb[2]);
+    let [hv, sv, v] = rgb_to_hsv(rgb[0], rgb[1], rgb[2]);
+    let w = rgb[0].min(rgb[1]).min(rgb[2]);
+    let k = 1.0 - rgb[0].max(rgb[1]).max(rgb[2]);
+    let cmyk: Vec<f64> = if k >= 1.0 { vec![0.0, 0.0, 0.0, 1.0] } else { vec![(1.0 - rgb[0] - k) / (1.0 - k), (1.0 - rgb[1] - k) / (1.0 - k), (1.0 - rgb[2] - k) / (1.0 - k), k] };
+    let [ll, la, lb] = rgb_to_lab(rgb[0], rgb[1], rgb[2]);
+    let [_, lc, lh] = lab_to_lch(ll, la, lb);
+    let [ol, oa, ob] = lin_to_oklab(s2l(rgb[0]), s2l(rgb[1]), s2l(rgb[2]));
+    let a = if c.a < 1.0 { format!(" / {}%", fx(c.a * 100.0, 0)) } else { String::new() };
+    let p3 = lin_to_p3(oklch_to_lin(c.l, c.c, c.h)).map(|x| clamp(l2s(clamp(x, 0.0, 1.0)), 0.0, 1.0));
+    let pct = |x: f64| fx(x * 100.0, 0);
+    vec![
+        ("HEX", c.hex()),
+        ("RGB", format!("rgb({r8} {g8} {b8}{a})")),
+        ("HSL", format!("hsl({} {}% {}%{a})", fx(h, 0), pct(s), pct(l))),
+        ("HSV", format!("{}°, {}%, {}%", fx(hv, 0), pct(sv), pct(v))),
+        ("HWB", format!("hwb({} {}% {}%{a})", fx(h, 0), pct(w), pct(k))),
+        ("CMYK", cmyk.iter().map(|x| format!("{}%", pct(*x))).collect::<Vec<_>>().join(", ")),
+        ("Lab", format!("lab({} {} {}{a})", fx(ll, 1), fx(la, 1), fx(lb, 1))),
+        ("LCH", format!("lch({} {} {}{a})", fx(ll, 1), fx(lc, 1), fx(lh, 0))),
+        ("OKLab", format!("oklab({}% {} {}{a})", fx(ol * 100.0, 1), fx(oa, 3), fx(ob, 3))),
+        ("OKLCH", format!("oklch({}% {} {}{a})", fx(c.l * 100.0, 1), fx(c.c, 3), fx(c.h, 1))),
+        ("Display P3", format!("color(display-p3 {} {} {}{a})", fx(p3[0], 3), fx(p3[1], 3), fx(p3[2], 3))),
+    ]
+}
+
+/// Texto de color: #hex, rgb(), hsl(), oklch(), oklab() o «r g b».
+pub fn parse(txt: &str) -> Option<Color> {
+    let s = txt.trim().to_lowercase();
+    if s.is_empty() {
+        return None;
+    }
+    let num = |t: &str, pct: f64| -> Option<f64> {
+        let t = t.trim();
+        if let Some(p) = t.strip_suffix('%') { p.parse::<f64>().ok().map(|v| v / 100.0 * pct) } else { t.parse::<f64>().ok() }
+    };
+    let trozos = |inner: &str| -> Vec<String> {
+        inner.replace([',', '/'], " ").split_whitespace().map(|x| x.to_string()).collect()
+    };
+    let dentro = |pre: &[&str]| -> Option<String> {
+        for p in pre {
+            if let Some(r) = s.strip_prefix(p) {
+                let r = r.trim();
+                if r.starts_with('(') && r.ends_with(')') {
+                    return Some(r[1..r.len() - 1].to_string());
+                }
+            }
+        }
+        None
+    };
+    // hexadecimal
+    let h = s.strip_prefix('#').unwrap_or(&s);
+    if matches!(h.len(), 3 | 4 | 6 | 8) && h.chars().all(|c| c.is_ascii_hexdigit()) && (s.starts_with('#') || h.len() == 6 || h.len() == 3) {
+        let h: String = if h.len() <= 4 { h.chars().flat_map(|c| [c, c]).collect() } else { h.to_string() };
+        let p = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok().map(|v| v as f64 / 255.0);
+        let mut c = from_srgb(p(0)?, p(2)?, p(4)?);
+        if h.len() == 8 {
+            c.a = p(6)?;
+        }
+        return Some(c);
+    }
+    if let Some(i) = dentro(&["rgba", "rgb"]) {
+        let t = trozos(&i);
+        if t.len() < 3 {
+            return None;
+        }
+        let v: Vec<f64> = (0..3).map(|k| num(&t[k], 255.0).map(|x| clamp(x / 255.0, 0.0, 1.0))).collect::<Option<_>>()?;
+        let mut c = from_srgb(v[0], v[1], v[2]);
+        c.a = t.get(3).and_then(|x| num(x, 1.0)).map(|x| clamp(x, 0.0, 1.0)).unwrap_or(1.0);
+        return Some(c);
+    }
+    if let Some(i) = dentro(&["hsla", "hsl"]) {
+        let t = trozos(&i);
+        if t.len() < 3 {
+            return None;
+        }
+        let hh = t[0].trim_end_matches("deg").parse::<f64>().ok()?;
+        let ss = num(&t[1], 1.0)?;
+        let ll = num(&t[2], 1.0)?;
+        let rgb = hsl_to_rgb(modulo(hh, 360.0), clamp(ss, 0.0, 1.0), clamp(ll, 0.0, 1.0));
+        let mut c = from_srgb(rgb[0], rgb[1], rgb[2]);
+        c.a = t.get(3).and_then(|x| num(x, 1.0)).map(|x| clamp(x, 0.0, 1.0)).unwrap_or(1.0);
+        return Some(c);
+    }
+    if let Some(i) = dentro(&["oklch"]) {
+        let t = trozos(&i);
+        if t.len() < 3 {
+            return None;
+        }
+        let l = clamp(num(&t[0], 1.0)?, 0.0, 1.0);
+        let c = num(&t[1], 0.4)?;
+        let hh = modulo(t[2].trim_end_matches("deg").parse::<f64>().ok()?, 360.0);
+        let a = t.get(3).and_then(|x| num(x, 1.0)).map(|x| clamp(x, 0.0, 1.0)).unwrap_or(1.0);
+        return Some(Color { l, c, h: hh, a });
+    }
+    if let Some(i) = dentro(&["oklab"]) {
+        let t = trozos(&i);
+        if t.len() < 3 {
+            return None;
+        }
+        let [l, c, hh] = lab_to_lch(clamp(num(&t[0], 1.0)?, 0.0, 1.0), t[1].parse().ok()?, t[2].parse().ok()?);
+        let a = t.get(3).and_then(|x| num(x, 1.0)).map(|x| clamp(x, 0.0, 1.0)).unwrap_or(1.0);
+        return Some(Color { l, c, h: hh, a });
+    }
+    // «49 134 233» o «49, 134, 233»
+    let t = trozos(&s);
+    if t.len() == 3 {
+        let v: Vec<f64> = t.iter().map(|x| x.parse::<f64>().ok()).collect::<Option<_>>()?;
+        if v.iter().all(|x| (0.0..=255.0).contains(x)) {
+            return Some(from_srgb(v[0] / 255.0, v[1] / 255.0, v[2] / 255.0));
+        }
+    }
+    None
+}
+
+// --- Accesibilidad ---
+fn rel_lum(c: &Color) -> f64 {
+    let [r, g, b] = to_srgb(c.l, c.c, c.h).map(s2l);
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+/// Contraste WCAG 2.x entre dos colores (1 a 21).
+pub fn contraste(a: &Color, b: &Color) -> f64 {
+    let (x, y) = (rel_lum(a), rel_lum(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+/// APCA-W3 0.0.98G; texto = `txt`, fondo = `bg`.
+pub fn apca(txt: &Color, bg: &Color) -> f64 {
+    let f = |c: &Color| {
+        let [r, g, b] = to_srgb(c.l, c.c, c.h);
+        0.2126729 * r.powf(2.4) + 0.7151522 * g.powf(2.4) + 0.0721750 * b.powf(2.4)
+    };
+    let soft = |y: f64| if y > 0.022 { y } else { y + (0.022 - y).powf(1.414) };
+    let (yt, yb) = (soft(f(txt)), soft(f(bg)));
+    if (yb - yt).abs() < 0.0005 {
+        return 0.0;
+    }
+    let out = if yb > yt {
+        let o = (yb.powf(0.56) - yt.powf(0.57)) * 1.14;
+        if o < 0.1 { 0.0 } else { o - 0.027 }
+    } else {
+        let o = (yb.powf(0.65) - yt.powf(0.62)) * 1.14;
+        if o > -0.1 { 0.0 } else { o + 0.027 }
+    };
+    out * 100.0
+}
+/// Blanco o negro, el que mejor se lea sobre el color.
+pub fn color_encima(c: &Color) -> [u8; 3] {
+    let blanco = Color::new(1.0, 0.0, 0.0);
+    let negro = Color::new(0.0, 0.0, 0.0);
+    if contraste(c, &blanco) >= contraste(c, &negro) { [255, 255, 255] } else { [0, 0, 0] }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_ida_y_vuelta() {
+        for h in ["#3186e9", "#ff5a1f", "#22aa55", "#000000", "#ffffff", "#808080", "#0000ff"] {
+            assert_eq!(parse(h).unwrap().hex(), h, "{h}");
+        }
+    }
+    #[test]
+    fn oklch_del_azul_de_referencia() {
+        // La versión HTML muestra oklch(62% 0.17 255) para #3186e9
+        let c = parse("#3186e9").unwrap();
+        assert!((c.l * 100.0 - 62.0).abs() < 1.0, "{}", c.l);
+        assert!((c.c - 0.17).abs() < 0.01, "{}", c.c);
+        assert!((c.h - 255.0).abs() < 2.0, "{}", c.h);
+    }
+    #[test]
+    fn formatos_del_azul() {
+        let f = formatos(&parse("#3186e9").unwrap());
+        let g = |n: &str| f.iter().find(|x| x.0 == n).unwrap().1.clone();
+        assert_eq!(g("RGB"), "rgb(49 134 233)");
+        assert_eq!(g("HSL"), "hsl(212 81% 55%)");
+        assert_eq!(g("HSV"), "212°, 79%, 91%");
+        assert_eq!(g("HWB"), "hwb(212 19% 9%)");
+        // 42,5 % está en el borde del redondeo: vale 42 o 43
+        assert!(g("CMYK") == "79%, 43%, 0%, 9%" || g("CMYK") == "79%, 42%, 0%, 9%", "{}", g("CMYK"));
+        // Referencia externa: el rojo sRGB en Lab D50 es (54.29, 80.80, 69.89)
+        let rojo = formatos(&parse("#ff0000").unwrap());
+        let lab = &rojo.iter().find(|x| x.0 == "Lab").unwrap().1;
+        assert_eq!(lab, "lab(54.3 80.8 69.9)");
+    }
+    #[test]
+    fn analiza_varias_notaciones() {
+        assert_eq!(parse("rgb(49 134 233)").unwrap().hex(), "#3186e9");
+        assert_eq!(parse("rgb(49, 134, 233)").unwrap().hex(), "#3186e9");
+        assert_eq!(parse("49 134 233").unwrap().hex(), "#3186e9");
+        // HSL va redondeado a enteros: basta con que quede muy cerca
+        let h = parse("hsl(212 81% 55%)").unwrap().rgb();
+        let objetivo = [49i32, 134, 233];
+        assert!(h.iter().zip(objetivo).all(|(a, b)| (*a as i32 - b).abs() <= 2), "{h:?}");
+        assert!(parse("no es un color").is_none());
+        assert_eq!(parse("#f00").unwrap().hex(), "#ff0000");
+    }
+    #[test]
+    fn contraste_wcag() {
+        let n = Color::new(0.0, 0.0, 0.0);
+        let b = Color::new(1.0, 0.0, 0.0);
+        assert!((contraste(&n, &b) - 21.0).abs() < 0.01);
+        assert!((apca(&n, &b) - 106.0).abs() < 1.0, "{}", apca(&n, &b));
+    }
+    #[test]
+    fn croma_maxima_srgb_menor_que_p3() {
+        for h in [30.0, 140.0, 255.0] {
+            assert!(max_chroma(0.6, h, Espacio::Srgb) <= max_chroma(0.6, h, Espacio::P3) + 1e-9);
+        }
+        assert_eq!(max_chroma(0.0, 100.0, Espacio::Srgb), 0.0);
+    }
+    #[test]
+    fn fuera_de_gamut_se_reduce() {
+        let c = Color::new(0.7, 0.4, 150.0);
+        assert!(c.fuera_de_srgb());
+        let _ = c.hex(); // no entra en pánico y da un color válido
+    }
+}
+
+// =====================================================================
+// Generadores: armonías, escalas, mezcla, extracción de paleta
+// (portado de `src/palette.js`)
+// =====================================================================
+
+pub const ARMONIAS: [(&str, &[f64]); 8] = [
+    ("Complementario", &[0.0, 180.0]),
+    ("Análogos", &[-30.0, 0.0, 30.0]),
+    ("Triada", &[0.0, 120.0, 240.0]),
+    ("Tetrada cuadrada", &[0.0, 90.0, 180.0, 270.0]),
+    ("Tetrada rectangular", &[0.0, 60.0, 180.0, 240.0]),
+    ("Complementario dividido", &[0.0, 150.0, 210.0]),
+    ("Doble complementario", &[0.0, 30.0, 180.0, 210.0]),
+    ("Pentada", &[0.0, 72.0, 144.0, 216.0, 288.0]),
+];
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Rueda {
+    Oklch,
+    Hsl,
+}
+
+fn lerp(a: f64, b: f64, t: f64) -> f64 {
+    a + (b - a) * t
+}
+
+pub fn rotar(c: &Color, grados: f64, rueda: Rueda) -> Color {
+    match rueda {
+        Rueda::Oklch => c.con_tono(grados),
+        Rueda::Hsl => {
+            let rgb = to_srgb(c.l, c.c, c.h);
+            let [h, s, l] = rgb_to_hsl(rgb[0], rgb[1], rgb[2]);
+            let n = hsl_to_rgb(modulo(h + grados, 360.0), s, l);
+            let mut o = from_srgb(n[0], n[1], n[2]);
+            o.a = c.a;
+            o
+        }
+    }
+}
+
+pub fn armonia(c: &Color, desfases: &[f64], rueda: Rueda) -> Vec<Color> {
+    desfases.iter().map(|&d| if d == 0.0 { *c } else { rotar(c, d, rueda) }).collect()
+}
+
+/// De claro a oscuro; el croma sigue la forma natural del gamut.
+pub fn escala_luminosidad(c: &Color, n: usize) -> Vec<Color> {
+    (0..n)
+        .map(|i| {
+            let t = i as f64 / (n - 1) as f64;
+            let l = lerp(0.97, 0.18, t);
+            let tope = max_chroma(l, c.h, Espacio::Srgb);
+            let forma = 0.35 + 0.9 * (std::f64::consts::PI * (t * 0.9 + 0.05).min(1.0)).sin();
+            Color { l, c: (tope * 0.96).min(c.c.max(0.02) * forma), h: c.h, a: 1.0 }
+        })
+        .collect()
+}
+pub fn escala_croma(c: &Color, n: usize) -> Vec<Color> {
+    let tope = max_chroma(c.l, c.h, Espacio::Srgb);
+    (0..n).map(|i| Color { c: tope.min(0.4 * i as f64 / (n - 1) as f64), ..*c }).collect()
+}
+pub fn escala_tono(c: &Color, n: usize, rango: f64) -> Vec<Color> {
+    (0..n).map(|i| c.con_tono(-rango / 2.0 + rango * i as f64 / (n - 1) as f64)).collect()
+}
+pub fn tintes(c: &Color, n: usize) -> Vec<Color> {
+    (0..n).map(|i| { let t = i as f64 / (n - 1) as f64; Color { l: lerp(c.l, 1.0, t), c: lerp(c.c, 0.0, t * 0.7), ..*c } }).collect()
+}
+pub fn sombras(c: &Color, n: usize) -> Vec<Color> {
+    (0..n).map(|i| { let t = i as f64 / (n - 1) as f64; Color { l: lerp(c.l, 0.0, t), c: lerp(c.c, 0.0, t * 0.5), ..*c } }).collect()
+}
+pub fn tonos(c: &Color, n: usize) -> Vec<Color> {
+    (0..n).map(|i| Color { c: lerp(c.c, 0.0, i as f64 / (n - 1) as f64), ..*c }).collect()
+}
+
+/// Mezcla en OKLab (sin el giro raro de tonos de OKLCH).
+pub fn mezclar(a: &Color, b: &Color, t: f64) -> Color {
+    let pa = lch_to_lab(a.l, a.c, a.h);
+    let pb = lch_to_lab(b.l, b.c, b.h);
+    let [l, c, h] = lab_to_lch(lerp(pa[0], pb[0], t), lerp(pa[1], pb[1], t), lerp(pa[2], pb[2], t));
+    Color { l, c, h, a: lerp(a.a, b.a, t) }
+}
+
+/// Extracción de paleta de una imagen RGBA: k-means en OKLab. Devuelve (color, proporción).
+pub fn extraer_paleta(rgba: &[u8], k: usize) -> Vec<(Color, f64)> {
+    let paso = (rgba.len() / 4 / 6000).max(1);
+    let mut px: Vec<V3> = Vec::new();
+    for p in rgba.chunks_exact(4).step_by(paso) {
+        if p[3] < 200 {
+            continue;
+        }
+        px.push(lin_to_oklab(s2l(p[0] as f64 / 255.0), s2l(p[1] as f64 / 255.0), s2l(p[2] as f64 / 255.0)));
+    }
+    if px.is_empty() || k == 0 {
+        return vec![];
+    }
+    let d2 = |a: &V3, b: &V3| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2);
+    // semillas k-means++ deterministas
+    let mut cent: Vec<V3> = vec![px[0]];
+    while cent.len() < k {
+        let (mut mejor, mut md) = (0, -1.0);
+        for i in (0..px.len()).step_by(3) {
+            let d = cent.iter().map(|c| d2(c, &px[i])).fold(f64::INFINITY, f64::min);
+            if d > md {
+                md = d;
+                mejor = i;
+            }
+        }
+        cent.push(px[mejor]);
+    }
+    let mut cnt = vec![0usize; k];
+    for _ in 0..12 {
+        let mut suma = vec![[0.0; 3]; k];
+        cnt.iter_mut().for_each(|x| *x = 0);
+        for p in &px {
+            let mut bi = 0;
+            let mut bd = f64::INFINITY;
+            for (j, c) in cent.iter().enumerate() {
+                let d = d2(c, p);
+                if d < bd {
+                    bd = d;
+                    bi = j;
+                }
+            }
+            for e in 0..3 {
+                suma[bi][e] += p[e];
+            }
+            cnt[bi] += 1;
+        }
+        for j in 0..k {
+            if cnt[j] > 0 {
+                cent[j] = suma[j].map(|x| x / cnt[j] as f64);
+            }
+        }
+    }
+    let total = px.len() as f64;
+    let mut v: Vec<(V3, usize)> = cent.into_iter().zip(cnt).filter(|(_, n)| *n > 0).collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1));
+    v.into_iter()
+        .map(|(c, n)| {
+            let [l, ch, h] = lab_to_lch(c[0], c[1], c[2]);
+            (Color { l, c: ch, h, a: 1.0 }, n as f64 / total)
+        })
+        .collect()
+}
+
+/// Exportación de la paleta a distintos formatos de texto.
+pub const FORMATOS_EXPORTAR: [&str; 8] = ["Variables CSS", "CSS en OKLCH", "Tailwind", "SCSS", "JSON", "Lista HEX", "GIMP (.gpl)", "SVG"];
+
+pub fn exportar(formato: &str, p: &[Color]) -> String {
+    let nombre = |i: usize| format!("color-{}", i + 1);
+    match formato {
+        "Variables CSS" => format!(":root {{\n{}\n}}", p.iter().enumerate().map(|(i, c)| format!("  --{}: {};", nombre(i), c.hex())).collect::<Vec<_>>().join("\n")),
+        "CSS en OKLCH" => format!(":root {{\n{}\n}}", p.iter().enumerate().map(|(i, c)| format!("  --{}: {};", nombre(i), c.css())).collect::<Vec<_>>().join("\n")),
+        "Tailwind" => format!("colors: {{\n{}\n}}", p.iter().enumerate().map(|(i, c)| format!("  '{}': '{}',", nombre(i), c.hex())).collect::<Vec<_>>().join("\n")),
+        "SCSS" => p.iter().enumerate().map(|(i, c)| format!("${}: {};", nombre(i), c.hex())).collect::<Vec<_>>().join("\n"),
+        "JSON" => format!("[\n{}\n]", p.iter().enumerate().map(|(i, c)| format!("  {{ \"nombre\": \"{}\", \"hex\": \"{}\", \"oklch\": \"{}\" }}", nombre(i), c.hex(), c.css())).collect::<Vec<_>>().join(",\n")),
+        "Lista HEX" => p.iter().map(|c| c.hex()).collect::<Vec<_>>().join("\n"),
+        "GIMP (.gpl)" => format!(
+            "GIMP Palette\nName: DOColor\nColumns: {}\n#\n{}",
+            p.len().min(8),
+            p.iter().enumerate().map(|(i, c)| { let [r, g, b] = c.rgb(); format!("{r:3} {g:3} {b:3}\t{}", nombre(i)) }).collect::<Vec<_>>().join("\n")
+        ),
+        "SVG" => format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {} 100\">\n{}\n</svg>",
+            p.len() * 100,
+            p.iter().enumerate().map(|(i, c)| format!("  <rect x=\"{}\" width=\"100\" height=\"100\" fill=\"{}\"/>", i * 100, c.hex())).collect::<Vec<_>>().join("\n")
+        ),
+        _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests_generadores {
+    use super::*;
+
+    #[test]
+    fn complementario_gira_180() {
+        let c = parse("#3186e9").unwrap();
+        let v = armonia(&c, ARMONIAS[0].1, Rueda::Oklch);
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0].hex(), "#3186e9");
+        assert!((modulo(v[1].h - c.h, 360.0) - 180.0).abs() < 1e-9);
+    }
+    #[test]
+    fn rueda_hsl_del_rojo_da_cian() {
+        let rojo = parse("#ff0000").unwrap();
+        assert_eq!(rotar(&rojo, 180.0, Rueda::Hsl).hex(), "#00ffff");
+    }
+    #[test]
+    fn escalas_tienen_el_largo_pedido() {
+        let c = parse("#3186e9").unwrap();
+        assert_eq!(escala_luminosidad(&c, 11).len(), 11);
+        let e = escala_luminosidad(&c, 11);
+        assert!(e[0].l > e[10].l);
+        assert!(e.iter().all(|x| !x.fuera_de_srgb()));
+        assert_eq!(tintes(&c, 7).last().unwrap().l, 1.0);
+        assert_eq!(sombras(&c, 7).last().unwrap().l, 0.0);
+        assert_eq!(tonos(&c, 5).last().unwrap().c, 0.0);
+        assert_eq!(escala_tono(&c, 9, 60.0).len(), 9);
+        assert_eq!(escala_croma(&c, 9).len(), 9);
+    }
+    #[test]
+    fn mezcla_extremos() {
+        let a = parse("#ff0000").unwrap();
+        let b = parse("#0000ff").unwrap();
+        assert_eq!(mezclar(&a, &b, 0.0).hex(), "#ff0000");
+        assert_eq!(mezclar(&a, &b, 1.0).hex(), "#0000ff");
+    }
+    #[test]
+    fn extrae_los_colores_de_una_imagen() {
+        // mitad naranja, mitad verde, con un poco de azul
+        let mut img = Vec::new();
+        for i in 0..1000 {
+            let p: [u8; 4] = if i < 600 { [255, 120, 0, 255] } else if i < 950 { [30, 170, 80, 255] } else { [0, 0, 255, 255] };
+            img.extend_from_slice(&p);
+        }
+        let r = extraer_paleta(&img, 3);
+        assert_eq!(r.len(), 3);
+        assert_eq!(r[0].0.hex(), "#ff7800");
+        assert!(r[0].1 > r[1].1 && r[1].1 > r[2].1);
+        assert_eq!(r[1].0.hex(), "#1eaa50");
+    }
+    #[test]
+    fn exporta_formatos() {
+        let p = vec![parse("#ff0000").unwrap(), parse("#0000ff").unwrap()];
+        assert_eq!(exportar("Lista HEX", &p), "#ff0000\n#0000ff");
+        assert!(exportar("GIMP (.gpl)", &p).contains("255   0   0\tcolor-1"));
+        assert!(exportar("Variables CSS", &p).starts_with(":root {\n  --color-1: #ff0000;"));
+        for f in FORMATOS_EXPORTAR {
+            assert!(!exportar(f, &p).is_empty(), "{f}");
+        }
+    }
+}

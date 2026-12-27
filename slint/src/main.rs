@@ -2,6 +2,7 @@
 // DOColor (versión nativa Rust + Slint). Fase 1: cuentagotas con lupa, bandeja y atajo global.
 
 mod capture;
+mod color;
 mod desktop;
 mod ipc;
 mod picker;
