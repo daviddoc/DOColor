@@ -2,7 +2,8 @@
 use crate::color::{self, Azar, Color, Espacio, Rueda};
 use crate::gradiente::{self, Punto, Suavizado, Tipo, SUAVIZADOS};
 use crate::imagen::{self, Img};
-use crate::{Chequeo, Derivado, EditorWindow, Fila, Muestra, PuntoG, Rol};
+use crate::informe;
+use crate::{Chequeo, Derivado, EditorWindow, Fila, Muestra, PuntoG};
 use slint::{ComponentHandle, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 use std::cell::RefCell;
 use std::time::Duration;
@@ -24,6 +25,8 @@ struct Estado {
     pv_oscuro: bool,
     pv_vision: usize,
     pv_forzar: [Option<usize>; 3],
+    pv_sel: usize,
+    pv_ovr: [Option<Color>; 9],
     armonia: usize, // 0 = automática
     azar: Azar,
     tono_pintado: f64,
@@ -82,6 +85,8 @@ fn cargar() -> Estado {
         pv_oscuro: false,
         pv_vision: 0,
         pv_forzar: [None; 3],
+        pv_sel: 0,
+        pv_ovr: [None; 9],
         armonia: 0,
         azar: Azar::de_reloj(),
         tono_pintado: -1.0,
@@ -237,39 +242,172 @@ fn imagen_rgba(v: &[u8], w: usize, h: usize) -> slint::Image {
     imagen(v, w, h)
 }
 
+const ROLES: [&str; 9] = ["Fondo de la página", "Cabecera", "Tarjetas y avisos", "Texto", "Texto suave", "Acento", "Texto del botón", "Detalle", "Bordes"];
+const ROLES_USO: [&str; 9] = [
+    "Fondo de la página",
+    "Barra superior",
+    "Fondo de tarjetas, campos y avisos",
+    "Títulos y párrafos",
+    "Texto secundario y menú",
+    "Botón principal, enlaces y botón secundario",
+    "Texto sobre el botón principal",
+    "Etiquetas y barra del aviso",
+    "Líneas y bordes",
+];
+
+/// Colores de cada pieza de la página de ejemplo (ya con los cambios a mano) y el reparto base.
+fn colores_pagina() -> Option<([Color; 9], color::Roles)> {
+    let (pal, oscuro, forzar, ovr) = estado(|e| (e.pal.iter().map(|p| p.0).collect::<Vec<Color>>(), e.pv_oscuro, e.pv_forzar, e.pv_ovr));
+    let r = color::asignar_roles(&pal, oscuro, forzar)?;
+    let mut c = [r.fondo, r.superficie, r.superficie, r.texto, r.texto2, r.acento, r.sobre_acento, r.acento2, r.borde];
+    for i in 0..9 {
+        if let Some(x) = ovr[i] {
+            c[i] = x;
+        }
+    }
+    // el texto del botón sigue al acento mientras no se haya fijado a mano
+    if ovr[6].is_none() {
+        let [a, b, d] = color::color_encima(&c[5]);
+        c[6] = color::from_srgb(a as f64 / 255.0, b as f64 / 255.0, d as f64 / 255.0);
+    }
+    Some((c, r))
+}
+
+/// Comprobaciones: (nombre, color del texto, color del fondo, mínimo, pieza que se retoca).
+fn comprobaciones(c: &[Color; 9]) -> Vec<(&'static str, usize, usize, f64)> {
+    let _ = c;
+    vec![
+        ("Texto sobre el fondo", 3, 0, 4.5),
+        ("Texto sobre las tarjetas", 3, 2, 4.5),
+        ("Texto suave sobre el fondo", 4, 0, 4.5),
+        ("Enlaces y acento sobre el fondo", 5, 0, 4.5),
+        ("Texto de los botones", 6, 5, 4.5),
+    ]
+}
+
 fn refrescar_vista() {
-    let (pal, oscuro, vision, forzar, abierta) = estado(|e| (e.pal.iter().map(|p| p.0).collect::<Vec<Color>>(), e.pv_oscuro, e.pv_vision, e.pv_forzar, e.vista));
+    let (oscuro, vision, abierta, sel, ovr, forzar, pal) = estado(|e| (e.pv_oscuro, e.pv_vision, e.vista, e.pv_sel, e.pv_ovr, e.pv_forzar, e.pal.iter().map(|p| p.0).collect::<Vec<Color>>()));
     ui(|w| w.set_vista_abierta(abierta));
     if !abierta {
         return;
     }
-    let Some(r) = color::asignar_roles(&pal, oscuro, forzar) else { return };
+    let Some((c, _)) = colores_pagina() else { return };
     let v = color::VISIONES[vision];
-    let sim = |c: &Color| color::simular(c, v);
-    let enc = |c: &Color| {
-        let [a, b, d] = color::color_encima(c);
+    let sim = |x: &Color| color::simular(x, v);
+    let enc = |x: &Color| {
+        let [a, b, d] = color::color_encima(x);
         slint::Color::from_rgb_u8(a, b, d)
     };
     let comas = |x: f64| format!("{x:.1}").replace('.', ",");
-    let checks: Vec<Chequeo> = color::comprobar_roles(&r)
+    let checks: Vec<Chequeo> = comprobaciones(&c)
         .into_iter()
-        .map(|(n, ratio, min, idx)| Chequeo { nombre: n.into(), valor: format!("{} : 1", comas(ratio)).into(), ok: ratio >= min, arreglable: idx.is_some() })
+        .map(|(n, f, g, min)| {
+            let ratio = color::contraste(&c[f], &c[g]);
+            Chequeo { nombre: n.into(), valor: format!("{} : 1", comas(ratio)).into(), ok: ratio >= min, arreglable: true }
+        })
         .collect();
-    let roles = [("Fondo", r.fondo), ("Texto", r.texto), ("Acento", r.acento)];
+    let personal = ovr[sel].is_some() || (sel == 0 && forzar[0].is_some()) || (sel == 3 && forzar[1].is_some()) || (sel == 5 && forzar[2].is_some());
+    let _ = pal;
+    let hex = c[sel].hex();
     ui(|w| {
         w.set_pv_modo(oscuro as i32);
         w.set_pv_vision(vision as i32);
-        w.set_pv_fondo(rgb(&sim(&r.fondo)));
-        w.set_pv_superficie(rgb(&sim(&r.superficie)));
-        w.set_pv_texto(rgb(&sim(&r.texto)));
-        w.set_pv_texto2(rgb(&sim(&r.texto2)));
-        w.set_pv_acento(rgb(&sim(&r.acento)));
-        w.set_pv_acento2(rgb(&sim(&r.acento2)));
-        w.set_pv_borde(rgb(&sim(&r.borde)));
-        w.set_pv_sobre_acento(rgb(&sim(&r.sobre_acento)));
-        w.set_pv_sobre_acento2(enc(&sim(&r.acento2)));
+        w.set_pv_fondo(rgb(&sim(&c[0])));
+        w.set_pv_cabecera(rgb(&sim(&c[1])));
+        w.set_pv_tarjeta(rgb(&sim(&c[2])));
+        w.set_pv_texto(rgb(&sim(&c[3])));
+        w.set_pv_texto2(rgb(&sim(&c[4])));
+        w.set_pv_acento(rgb(&sim(&c[5])));
+        w.set_pv_sobre_acento(rgb(&sim(&c[6])));
+        w.set_pv_detalle(rgb(&sim(&c[7])));
+        w.set_pv_sobre_detalle(enc(&sim(&c[7])));
+        w.set_pv_borde(rgb(&sim(&c[8])));
         w.set_pv_checks(ModelRc::new(VecModel::from(checks)));
-        w.set_pv_roles(ModelRc::new(VecModel::from(roles.iter().map(|(n, c)| Rol { nombre: (*n).into(), color: rgb(&sim(c)), texto: enc(&sim(c)) }).collect::<Vec<_>>())));
+        w.set_pv_sel(sel as i32);
+        w.set_pv_nombre_rol(ROLES[sel].into());
+        w.set_pv_color_rol(rgb(&c[sel]));
+        w.set_pv_personal(personal);
+        if color::parse(&w.get_pv_hex_texto()).map(|x| x.hex()) != Some(hex.clone()) {
+            w.set_pv_hex_texto(hex.clone().into());
+        }
+    });
+}
+
+fn crear_informe() {
+    let Some((c, _)) = colores_pagina() else { return };
+    let (oscuro, vision, ovr, forzar, pal) = estado(|e| (e.pv_oscuro, e.pv_vision, e.pv_ovr, e.pv_forzar, e.pal.iter().map(|p| p.0).collect::<Vec<Color>>()));
+    // captura de la página de ejemplo (se recorta de la captura de la ventana)
+    let png = ui(|w| {
+        let k = w.window().scale_factor();
+        // sin el marcador de la pieza elegida
+        let antes = w.get_pv_sel();
+        w.set_pv_sel(-1);
+        let snap = w.window().take_snapshot().ok();
+        w.set_pv_sel(antes);
+        let snap = snap?;
+        let (x, y, ww, hh) = ((w.get_pv_x() * k) as u32, (w.get_pv_y() * k) as u32, (w.get_pv_w() * k) as u32, (w.get_pv_h() * k) as u32);
+        let (iw, ih) = (snap.width(), snap.height());
+        if x + ww > iw || y + hh > ih || ww == 0 || hh == 0 {
+            return None;
+        }
+        let mut im = image::RgbaImage::new(ww, hh);
+        for j in 0..hh {
+            for i in 0..ww {
+                let k = (((y + j) * iw + x + i) * 4) as usize;
+                let b = snap.as_bytes();
+                im.put_pixel(i, j, image::Rgba([b[k], b[k + 1], b[k + 2], 255]));
+            }
+        }
+        let mut out = Vec::new();
+        im.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).ok()?;
+        Some(out)
+    })
+    .flatten();
+    let origen = |i: usize| -> String {
+        if ovr[i].is_some() {
+            return "Elegido a mano".into();
+        }
+        let f = match i { 0 => forzar[0], 3 => forzar[1], 5 => forzar[2], _ => None };
+        if f.is_some() { return "Paleta (elegido)".into() }
+        match i {
+            0 | 3 | 5 => "Paleta (automático)".into(),
+            1 | 2 => "Derivado del fondo".into(),
+            4 | 8 => "Mezcla de texto y fondo".into(),
+            6 => "Blanco o negro según el acento".into(),
+            _ => "Paleta (automático)".into(),
+        }
+    };
+    let formato = |x: &Color, n: &str| color::formatos(x).into_iter().find(|f| f.0 == n).map(|f| f.1).unwrap_or_default();
+    let piezas = (0..9)
+        .map(|i| informe::Pieza { nombre: ROLES[i].into(), uso: ROLES_USO[i].into(), hex: c[i].hex(), rgb: formato(&c[i], "RGB"), oklch: formato(&c[i], "OKLCH"), origen: origen(i) })
+        .collect();
+    let pruebas = comprobaciones(&c).into_iter().map(|(n, f, g, min)| informe::Prueba { nombre: n.into(), ratio: color::contraste(&c[f], &c[g]), min }).collect();
+    let nombres = ["Normal", "Protanopia", "Deuteranopia", "Tritanopia", "Escala de grises"];
+    let segs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let datos = informe::Datos {
+        fecha: informe::fecha(segs),
+        modo: if oscuro { "oscuro" } else { "claro" }.into(),
+        vision: nombres[vision].into(),
+        png,
+        piezas,
+        pruebas,
+        paleta: pal.iter().map(|x| x.hex()).collect(),
+    };
+    let html = informe::html(&datos);
+    let nombre = format!("Informe-DOColor-{}.html", datos.fecha);
+    #[cfg(debug_assertions)]
+    if let Some(ruta) = std::env::var_os("DOCOLOR_INFORME") {
+        let _ = std::fs::write(ruta, &html);
+        return;
+    }
+    std::thread::spawn(move || {
+        let f = rfd::FileDialog::new().set_title("Guardar informe").set_file_name(&nombre).add_filter("Página web", &["html"]).save_file();
+        let r = f.map(|p| std::fs::write(&p, html).map(|_| p.display().to_string()).map_err(|e| e.to_string()));
+        let _ = slint::invoke_from_event_loop(move || match r {
+            Some(Ok(_)) => aviso("Informe guardado"),
+            Some(Err(e)) => aviso(&format!("No se pudo guardar: {e}")),
+            None => {}
+        });
     });
 }
 
@@ -531,6 +669,18 @@ fn al_elegir_color(r: Option<[u8; 3]>) {
     if let Some([rr, g, b]) = r {
         aviso(&format!("Color tomado: #{rr:02x}{g:02x}{b:02x}"));
     }
+}
+
+fn al_elegir_para_pieza(r: Option<[u8; 3]>) {
+    if let Some([rr, g, b]) = r {
+        let c = color::from_srgb(rr as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0);
+        estado(|e| {
+            let i = e.pv_sel;
+            e.pv_ovr[i] = Some(c);
+        });
+    }
+    volver_del_cuentagotas();
+    refrescar();
 }
 
 fn al_elegir_para_paleta(r: Option<[u8; 3]>) {
@@ -926,26 +1076,72 @@ fn conectar(w: &EditorWindow) {
         refrescar();
     });
     w.on_pv_rol(|i| {
-        let (pal, oscuro, forzar) = estado(|e| (e.pal.iter().map(|p| p.0).collect::<Vec<Color>>(), e.pv_oscuro, e.pv_forzar));
-        if let Some(r) = color::asignar_roles(&pal, oscuro, forzar) {
-            let i = i as usize;
-            if i < 3 && !pal.is_empty() {
-                let siguiente = (r.idx[i] + 1) % pal.len();
-                estado(|e| e.pv_forzar[i] = Some(siguiente));
-            }
-        }
+        estado(|e| e.pv_sel = (i as usize).min(8));
+        ui(|w| w.set_pv_hex_texto("".into()));
         refrescar();
     });
-    w.on_pv_arreglar(|i| {
-        let (pal, oscuro, forzar) = estado(|e| (e.pal.iter().map(|p| p.0).collect::<Vec<Color>>(), e.pv_oscuro, e.pv_forzar));
-        let Some(r) = color::asignar_roles(&pal, oscuro, forzar) else { return };
-        if let Some((_, _, min, Some(pi))) = color::comprobar_roles(&r).get(i as usize).copied() {
-            let nuevo = color::arreglar_contraste(&pal[pi], &r.fondo, min);
-            estado(|e| e.pal[pi].0 = nuevo);
-            guardar();
+    w.on_pv_paleta(|i| {
+        let i = i as usize;
+        estado(|e| {
+            let Some(c) = e.pal.get(i).map(|p| p.0) else { return };
+            let r = e.pv_sel;
+            match r {
+                0 => { e.pv_forzar[0] = Some(i); e.pv_ovr[0] = None; }
+                3 => { e.pv_forzar[1] = Some(i); e.pv_ovr[3] = None; }
+                5 => { e.pv_forzar[2] = Some(i); e.pv_ovr[5] = None; }
+                _ => e.pv_ovr[r] = Some(c),
+            }
+        });
+        ui(|w| w.set_pv_hex_texto("".into()));
+        refrescar();
+    });
+    w.on_pv_hex(|t| {
+        if let Some(c) = color::parse(&t) {
+            estado(|e| {
+                let r = e.pv_sel;
+                e.pv_ovr[r] = Some(c);
+            });
             refrescar();
-            aviso("Color ajustado para que se lea bien");
         }
+    });
+    w.on_pv_auto(|| {
+        estado(|e| {
+            let r = e.pv_sel;
+            e.pv_ovr[r] = None;
+            match r {
+                0 => e.pv_forzar[0] = None,
+                3 => e.pv_forzar[1] = None,
+                5 => e.pv_forzar[2] = None,
+                _ => {}
+            }
+        });
+        ui(|w| w.set_pv_hex_texto("".into()));
+        refrescar();
+    });
+    w.on_pv_cuentagotas(|| cuentagotas_a(al_elegir_para_pieza));
+    w.on_pv_informe(|| crear_informe());
+    w.on_pv_arreglar(|i| {
+        let Some((c, r)) = colores_pagina() else { return };
+        let Some((_, f, g, min)) = comprobaciones(&c).get(i as usize).copied() else { return };
+        let nuevo = color::arreglar_contraste(&c[f], &c[g], min);
+        let (ovr, forzar) = estado(|e| (e.pv_ovr[f], e.pv_forzar));
+        // un color de la paleta se retoca en la paleta; si se eligió a mano, solo ese ajuste
+        let pal_idx = match f {
+            3 if ovr.is_none() => Some(forzar[1].unwrap_or(r.idx[1])),
+            5 if ovr.is_none() => Some(forzar[2].unwrap_or(r.idx[2])),
+            _ => None,
+        };
+        match pal_idx {
+            Some(pi) => estado(|e| {
+                if let Some(x) = e.pal.get_mut(pi) {
+                    x.0 = nuevo;
+                }
+            }),
+            None => estado(|e| e.pv_ovr[f] = Some(nuevo)),
+        }
+        guardar();
+        refrescar();
+        aviso("Color ajustado para que se lea bien");
     });
     w.on_exportar_formato(|i| {
         estado(|e| e.formato = i as usize);

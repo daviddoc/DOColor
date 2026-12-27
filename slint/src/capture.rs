@@ -5,6 +5,7 @@
 
 /// Una pantalla ya recortada: rectángulo físico en el escritorio y sus píxeles RGBA.
 pub struct Mon {
+    pub nombre: Option<String>, // nombre de la salida (p. ej. DP-1), si se conoce
     pub rect: [i32; 4], // x, y, ancho, alto del monitor en el escritorio
     pub w: u32,
     pub h: u32,
@@ -93,7 +94,7 @@ pub fn capture() -> Result<Captured, String> {
         let (x, y) = (m.x().map_err(|e| e.to_string())?, m.y().map_err(|e| e.to_string())?);
         let img = m.capture_image().map_err(|e| e.to_string())?;
         let (w, h) = (img.width(), img.height());
-        out.push(Mon { rect: [x, y, w as i32, h as i32], w, h, rgba: img.into_raw() });
+        out.push(Mon { nombre: None, rect: [x, y, w as i32, h as i32], w, h, rgba: img.into_raw() });
     }
     if out.is_empty() {
         return Err("no se detecta ninguna pantalla".into());
@@ -104,6 +105,12 @@ pub fn capture() -> Result<Captured, String> {
 #[cfg(target_os = "linux")]
 pub fn capture() -> Result<Captured, String> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+    // Plasma/Wayland: una captura por pantalla a su resolución real (las escalas distintas deformaban el recorte)
+    if on_wayland() {
+        if let Ok(v) = rt.block_on(capture_kwin_pantallas()) {
+            return Ok(Captured::Monitors(v));
+        }
+    }
     rt.block_on(capture_linux()).map(Captured::Desktop)
 }
 
@@ -172,6 +179,43 @@ fn capture_x11() -> Result<Desktop, String> {
 /// X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2 (lo crea la propia app al arrancar).
 #[cfg(target_os = "linux")]
 async fn capture_kwin() -> Result<Desktop, String> {
+    kwin_llamar(None).await
+}
+
+/// Salidas conectadas según el kernel (nombres de conector, los mismos que usa KWin).
+#[cfg(target_os = "linux")]
+fn salidas_conectadas() -> Vec<String> {
+    let mut v = Vec::new();
+    if let Ok(rd) = std::fs::read_dir("/sys/class/drm") {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            let Some((_, c)) = n.split_once('-') else { continue };
+            if !n.starts_with("card") { continue; }
+            let st = std::fs::read_to_string(e.path().join("status")).unwrap_or_default();
+            let en = std::fs::read_to_string(e.path().join("enabled")).unwrap_or_default();
+            if st.trim() == "connected" && en.trim() == "enabled" && !v.contains(&c.to_string()) {
+                v.push(c.to_string());
+            }
+        }
+    }
+    v.sort();
+    v
+}
+
+/// Una captura por pantalla, a su resolución real (sin recortes ni escalas compartidas).
+#[cfg(target_os = "linux")]
+async fn capture_kwin_pantallas() -> Result<Vec<Mon>, String> {
+    let mut out = Vec::new();
+    for n in salidas_conectadas() {
+        if let Ok(d) = kwin_llamar(Some(&n)).await {
+            out.push(Mon { nombre: Some(n), rect: [0, 0, d.w as i32, d.h as i32], w: d.w, h: d.h, rgba: d.rgba });
+        }
+    }
+    if out.is_empty() { Err("KWin no devolvió ninguna pantalla".into()) } else { Ok(out) }
+}
+
+#[cfg(target_os = "linux")]
+async fn kwin_llamar(pantalla: Option<&str>) -> Result<Desktop, String> {
     use std::collections::HashMap;
     use std::io::Read;
     use std::os::fd::AsFd;
@@ -193,14 +237,24 @@ async fn capture_kwin() -> Result<Desktop, String> {
     let mut opts: HashMap<&str, Value> = HashMap::new();
     opts.insert("include-cursor", Value::from(false));
     opts.insert("native-resolution", Value::from(true));
-    let body = (opts, Fd::from(wr.as_fd()));
-    let call = conn.call_method(
-        Some("org.kde.KWin.ScreenShot2"),
-        "/org/kde/KWin/ScreenShot2",
-        Some("org.kde.KWin.ScreenShot2"),
-        "CaptureWorkspace",
-        &body,
-    );
+    let body_ws = (opts.clone(), Fd::from(wr.as_fd()));
+    let body_sc = (pantalla.unwrap_or(""), opts, Fd::from(wr.as_fd()));
+    let call: std::pin::Pin<Box<dyn std::future::Future<Output = zbus::Result<zbus::Message>> + '_>> = match pantalla {
+        None => Box::pin(conn.call_method(
+            Some("org.kde.KWin.ScreenShot2"),
+            "/org/kde/KWin/ScreenShot2",
+            Some("org.kde.KWin.ScreenShot2"),
+            "CaptureWorkspace",
+            &body_ws,
+        )),
+        Some(_) => Box::pin(conn.call_method(
+            Some("org.kde.KWin.ScreenShot2"),
+            "/org/kde/KWin/ScreenShot2",
+            Some("org.kde.KWin.ScreenShot2"),
+            "CaptureScreen",
+            &body_sc,
+        )),
+    };
     let reply = tokio::time::timeout(std::time::Duration::from_secs(15), call)
         .await
         .map_err(|_| "KWin no respondió".to_string())?

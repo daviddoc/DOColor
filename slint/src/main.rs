@@ -7,6 +7,7 @@ mod desktop;
 mod editor;
 mod gradiente;
 mod imagen;
+mod informe;
 mod ipc;
 mod picker;
 mod portapapeles;

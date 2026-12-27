@@ -4,7 +4,6 @@
 export struct Fila { nombre: string, valor: string }
 export struct Muestra { color: color, hex: string, texto: color, bloqueado: bool }
 export struct Chequeo { nombre: string, valor: string, ok: bool, arreglable: bool }
-export struct Rol { nombre: string, color: color, texto: color }
 export struct PuntoG { x: float, color: color, sel: bool }
 export struct Derivado { nombre: string, colores: [Muestra], anadible: bool }
 
@@ -41,6 +40,17 @@ component Boton inherits Rectangle {
         vertical-alignment: center;
     }
     ta := TouchArea { clicked => { if (root.activo) { root.clic(); } } }
+}
+
+component Zona inherits TouchArea {
+    in property <bool> on;
+    mouse-cursor: pointer;
+    width: 100%;
+    height: 100%;
+    Rectangle {
+        border-width: root.on ? 2px : 0px; border-color: #ffffff; border-radius: 3px;
+        Rectangle { x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px; border-width: root.on ? 1px : 0px; border-color: #000000; }
+    }
 }
 
 component Riel inherits Rectangle {
@@ -211,16 +221,25 @@ export component EditorWindow inherits Window {
     in property <int> pv-modo: 0;
     in property <int> pv-vision: 0;
     in property <color> pv-fondo: #ffffff;
-    in property <color> pv-superficie: #f3f3f3;
+    in property <color> pv-cabecera: #f3f3f3;
+    in property <color> pv-tarjeta: #f3f3f3;
     in property <color> pv-texto: #111111;
     in property <color> pv-texto2: #555555;
     in property <color> pv-acento: #ec4899;
-    in property <color> pv-acento2: #3186e9;
+    in property <color> pv-detalle: #3186e9;
     in property <color> pv-borde: #dddddd;
     in property <color> pv-sobre-acento: #ffffff;
-    in property <color> pv-sobre-acento2: #ffffff;
+    in property <color> pv-sobre-detalle: #ffffff;
     in property <[Chequeo]> pv-checks;
-    in property <[Rol]> pv-roles;
+    in property <int> pv-sel: 0;
+    in property <string> pv-nombre-rol;
+    in property <color> pv-color-rol;
+    in property <bool> pv-personal: false;
+    in-out property <string> pv-hex-texto;
+    in-out property <length> pv-x: 0px; // absolute-position.x;
+    in-out property <length> pv-y: 0px; // absolute-position.y;
+    in-out property <length> pv-w: 0px; // width;
+    in-out property <length> pv-h: 0px; // height;
 
     // --- callbacks ---
     callback cuentagotas();
@@ -238,6 +257,11 @@ export component EditorWindow inherits Window {
     callback pv-vision-elegir(int);
     callback pv-rol(int);
     callback pv-arreglar(int);
+    callback pv-paleta(int);
+    callback pv-hex(string);
+    callback pv-auto();
+    callback pv-cuentagotas();
+    callback pv-informe();
     callback g-tipo(int);
     callback g-suave(int);
     callback g-angulo(float);
@@ -545,90 +569,126 @@ export component EditorWindow inherits Window {
                             width: 560px; height: parent.height;
                             background: Tema.panel; border-radius: 8px; border-width: 1px; border-color: Tema.linea;
                             VerticalLayout {
-                                padding: 14px; spacing: 10px; alignment: start;
+                                padding: 12px; spacing: 8px; alignment: start;
                                 HorizontalLayout {
-                                    spacing: 8px; height: 34px;
+                                    spacing: 8px; height: 32px;
                                     Segmentos { opciones: ["Claro", "Oscuro"]; actual: root.pv-modo; elegir(i) => { root.pv-modo-elegir(i); } }
                                     Segmentos { opciones: ["Normal", "Protan.", "Deuter.", "Tritan.", "Gris"]; actual: root.pv-vision; elegir(i) => { root.pv-vision-elegir(i); } }
                                 }
-                                HorizontalLayout {
-                                    spacing: 8px; height: 30px;
-                                    Text { text: "Papel de cada color:"; color: Tema.texto-2; font-size: 12px; vertical-alignment: center; }
-                                    for r[i] in root.pv-roles: Rectangle {
-                                        width: 92px; border-radius: 5px; background: r.color; border-width: 1px; border-color: Tema.linea;
-                                        Text { text: r.nombre; color: r.texto; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-                                        TouchArea { clicked => { root.pv-rol(i); } }
-                                    }
-                                    Text { text: "(clic para cambiar)"; color: Tema.texto-2; font-size: 11px; vertical-alignment: center; }
-                                }
-                                // la página de ejemplo
-                                Rectangle {
-                                    height: 392px; border-radius: 8px; clip: true; background: root.pv-fondo;
+                                // la página de ejemplo: cada pieza se puede pulsar para cambiar su color
+                                pv-mock := Rectangle {
+                                    init => { root.pv-x = self.absolute-position.x; root.pv-y = self.absolute-position.y; root.pv-w = self.width; root.pv-h = self.height; }
+                                    changed absolute-position => { root.pv-x = self.absolute-position.x; root.pv-y = self.absolute-position.y; }
+                                    changed width => { root.pv-w = self.width; }
+                                    height: 384px; border-radius: 8px; clip: true; background: root.pv-fondo;
                                     border-width: 1px; border-color: root.pv-borde;
+                                    Zona { on: root.pv-sel == 0; clicked => { root.pv-rol(0); } }
                                     VerticalLayout {
                                         alignment: start;
                                         Rectangle {
-                                            height: 42px; background: root.pv-superficie;
+                                            height: 40px; background: root.pv-cabecera;
+                                            Zona { on: root.pv-sel == 1; clicked => { root.pv-rol(1); } }
                                             HorizontalLayout {
-                                                padding-left: 16px; padding-right: 12px; spacing: 16px;
-                                                Text { text: "Marca"; color: root.pv-texto; font-size: 16px; font-weight: 700; vertical-alignment: center; }
+                                                padding-left: 14px; padding-right: 10px; spacing: 14px;
+                                                Rectangle { width: t1.preferred-width; t1 := Text { text: "Marca"; color: root.pv-texto; font-size: 16px; font-weight: 700; vertical-alignment: center; } Zona { on: root.pv-sel == 3; clicked => { root.pv-rol(3); } } }
                                                 Rectangle { }
-                                                Text { text: "Inicio"; color: root.pv-texto2; font-size: 13px; vertical-alignment: center; }
-                                                Text { text: "Precios"; color: root.pv-texto2; font-size: 13px; vertical-alignment: center; }
+                                                Rectangle { width: t2.preferred-width; t2 := Text { text: "Inicio"; color: root.pv-texto2; font-size: 13px; vertical-alignment: center; } Zona { on: root.pv-sel == 4; clicked => { root.pv-rol(4); } } }
+                                                Rectangle { width: t3.preferred-width; t3 := Text { text: "Precios"; color: root.pv-texto2; font-size: 13px; vertical-alignment: center; } Zona { on: root.pv-sel == 4; clicked => { root.pv-rol(4); } } }
                                                 Rectangle {
-                                                    width: 62px; height: 26px; y: 8px; border-radius: 5px; background: root.pv-acento;
-                                                    Text { text: "Entrar"; color: root.pv-sobre-acento; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                                    width: 62px; height: 26px; y: 7px; border-radius: 5px; background: root.pv-acento;
+                                                    Zona { on: root.pv-sel == 5; clicked => { root.pv-rol(5); } }
+                                                    Rectangle { width: t4.preferred-width; height: 16px; t4 := Text { text: "Entrar"; color: root.pv-sobre-acento; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; } Zona { on: root.pv-sel == 6; clicked => { root.pv-rol(6); } } }
                                                 }
                                             }
                                             Rectangle { y: parent.height - 1px; height: 1px; background: root.pv-borde; }
                                         }
                                         VerticalLayout {
-                                            padding: 18px; spacing: 9px; alignment: start;
-                                            Text { text: "Título de ejemplo"; color: root.pv-texto; font-size: 26px; font-weight: 700; }
-                                            Text { text: "Así se ve tu paleta en una página real: títulos, párrafos, botones y enlaces. Comprueba que todo se lee con comodidad."; color: root.pv-texto2; font-size: 13px; wrap: word-wrap; }
+                                            padding: 16px; spacing: 8px; alignment: start;
+                                            Rectangle { height: t5.preferred-height; t5 := Text { x: 0px; width: parent.width; horizontal-alignment: left; text: "Título de ejemplo"; color: root.pv-texto; font-size: 24px; font-weight: 700;  } Zona { on: root.pv-sel == 3; clicked => { root.pv-rol(3); } } }
+                                            Rectangle { height: t6.preferred-height; t6 := Text { x: 0px; width: parent.width; horizontal-alignment: left; text: "Así se ve tu paleta en una página real: títulos, párrafos, botones y enlaces."; color: root.pv-texto2; font-size: 13px; wrap: word-wrap; } Zona { on: root.pv-sel == 4; clicked => { root.pv-rol(4); } } }
                                             HorizontalLayout {
-                                                spacing: 8px; height: 32px;
-                                                Rectangle { width: 92px; border-radius: 6px; background: root.pv-acento; Text { text: "Principal"; color: root.pv-sobre-acento; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; } }
-                                                Rectangle { width: 92px; border-radius: 6px; border-width: 1px; border-color: root.pv-acento; Text { text: "Secundario"; color: root.pv-acento; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; } }
-                                                Rectangle { width: 92px; border-radius: 6px; background: root.pv-superficie; Text { text: "Desactivado"; color: root.pv-texto2; opacity: 0.6; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; } }
-                                                Text { text: "Saber más"; color: root.pv-acento; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+                                                spacing: 8px; height: 30px;
+                                                Rectangle { width: 92px; border-radius: 6px; background: root.pv-acento; Zona { on: root.pv-sel == 5; clicked => { root.pv-rol(5); } } Rectangle { width: t7.preferred-width; height: 16px; t7 := Text { text: "Principal"; color: root.pv-sobre-acento; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; } Zona { on: root.pv-sel == 6; clicked => { root.pv-rol(6); } } } }
+                                                Rectangle { width: 92px; border-radius: 6px; border-width: 1px; border-color: root.pv-acento; Zona { on: root.pv-sel == 5; clicked => { root.pv-rol(5); } } Text { text: "Secundario"; color: root.pv-acento; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; } }
+                                                Rectangle { width: 92px; border-radius: 6px; background: root.pv-tarjeta; Zona { on: root.pv-sel == 2; clicked => { root.pv-rol(2); } } Text { text: "Desactivado"; color: root.pv-texto2; opacity: 0.6; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; } }
+                                                Rectangle { width: t8.preferred-width + 6px; t8 := Text { text: "Saber más"; color: root.pv-acento; font-size: 13px; font-weight: 700; vertical-alignment: center; } Zona { on: root.pv-sel == 5; clicked => { root.pv-rol(5); } } }
                                                 Rectangle { }
                                             }
                                             Rectangle {
-                                                height: 92px; border-radius: 8px; background: root.pv-superficie; border-width: 1px; border-color: root.pv-borde;
+                                                height: 86px; border-radius: 8px; background: root.pv-tarjeta; border-width: 1px; border-color: root.pv-borde;
+                                                Zona { on: root.pv-sel == 2; clicked => { root.pv-rol(2); } }
                                                 VerticalLayout {
-                                                    padding: 12px; spacing: 5px; alignment: start;
-                                                    Text { text: "Tarjeta"; color: root.pv-texto; font-size: 15px; font-weight: 700; }
-                                                    Text { text: "Contenido secundario con un texto más suave."; color: root.pv-texto2; font-size: 12px; }
+                                                    padding: 10px; spacing: 4px; alignment: start;
+                                                    Rectangle { height: t9.preferred-height; t9 := Text { x: 0px; width: parent.width; horizontal-alignment: left; text: "Tarjeta"; color: root.pv-texto; font-size: 15px; font-weight: 700; } Zona { on: root.pv-sel == 3; clicked => { root.pv-rol(3); } } }
+                                                    Rectangle { height: t10.preferred-height; t10 := Text { x: 0px; width: parent.width; horizontal-alignment: left; text: "Contenido secundario con un texto más suave."; color: root.pv-texto2; font-size: 12px; } Zona { on: root.pv-sel == 4; clicked => { root.pv-rol(4); } } }
                                                     HorizontalLayout {
                                                         spacing: 6px; height: 22px;
-                                                        Rectangle { width: 66px; border-radius: 11px; background: root.pv-acento2; Text { text: "Etiqueta"; color: root.pv-sobre-acento2; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; } }
-                                                        Rectangle { width: 66px; border-radius: 11px; border-width: 1px; border-color: root.pv-borde; Text { text: "Nueva"; color: root.pv-texto2; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; } }
+                                                        Rectangle { width: 66px; border-radius: 11px; background: root.pv-detalle; Zona { on: root.pv-sel == 7; clicked => { root.pv-rol(7); } } Text { text: "Etiqueta"; color: root.pv-sobre-detalle; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; } }
+                                                        Rectangle { width: 66px; border-radius: 11px; border-width: 1px; border-color: root.pv-borde; Zona { on: root.pv-sel == 8; clicked => { root.pv-rol(8); } } Text { text: "Nueva"; color: root.pv-texto2; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; } }
                                                         Rectangle { }
                                                     }
                                                 }
                                             }
-                                            Text { text: "Correo"; color: root.pv-texto; font-size: 12px; font-weight: 700; }
+                                            Rectangle { height: t11.preferred-height; t11 := Text { x: 0px; width: parent.width; horizontal-alignment: left; text: "Correo"; color: root.pv-texto; font-size: 12px; font-weight: 700; } Zona { on: root.pv-sel == 3; clicked => { root.pv-rol(3); } } }
                                             Rectangle {
-                                                height: 32px; border-radius: 6px; border-width: 1px; border-color: root.pv-borde;
+                                                height: 30px; border-radius: 6px; border-width: 1px; border-color: root.pv-borde;
+                                                Zona { on: root.pv-sel == 8; clicked => { root.pv-rol(8); } }
                                                 Text { x: 10px; text: "tu@correo.es"; color: root.pv-texto2; font-size: 13px; vertical-alignment: center; }
                                             }
                                             Rectangle {
-                                                height: 34px; border-radius: 6px; background: root.pv-superficie;
-                                                Rectangle { x: 0px; width: 4px; background: root.pv-acento2; }
+                                                height: 32px; border-radius: 6px; background: root.pv-tarjeta;
+                                                Zona { on: root.pv-sel == 2; clicked => { root.pv-rol(2); } }
+                                                Rectangle { x: 0px; width: 4px; background: root.pv-detalle; Zona { on: root.pv-sel == 7; clicked => { root.pv-rol(7); } } }
                                                 Text { x: 14px; text: "Cambios guardados correctamente."; color: root.pv-texto; font-size: 12px; vertical-alignment: center; }
                                             }
                                         }
                                     }
                                 }
-                                Text { text: "Legibilidad"; color: Tema.texto; font-size: 14px; font-weight: 700; }
-                                for c[i] in root.pv-checks: HorizontalLayout {
+                                // editor del color de la pieza elegida
+                                Rectangle {
+                                    height: 86px; border-radius: 8px; background: Tema.panel-alto;
+                                    VerticalLayout {
+                                        padding: 8px; spacing: 6px;
+                                        HorizontalLayout {
+                                            spacing: 8px; height: 30px;
+                                            Rectangle { width: 30px; border-radius: 5px; background: root.pv-color-rol; border-width: 1px; border-color: Tema.linea; }
+                                            Text { text: root.pv-nombre-rol; color: Tema.texto; font-size: 13px; font-weight: 700; vertical-alignment: center; width: 120px; overflow: elide; }
+                                            Rectangle {
+                                                width: 104px; border-radius: 5px; background: Tema.panel; border-width: 1px; border-color: Tema.linea;
+                                                TextInput {
+                                                    x: 8px; width: parent.width - 16px;
+                                                    text <=> root.pv-hex-texto; font-family: Tema.mono; font-size: 13px; color: Tema.texto;
+                                                    vertical-alignment: center; single-line: true;
+                                                    edited => { root.pv-hex(self.text); }
+                                                }
+                                            }
+                                            Boton { texto: "Cuentagotas"; height: 30px; clic => { root.pv-cuentagotas(); } }
+                                            Boton { texto: "Auto"; height: 30px; activo: root.pv-personal; clic => { root.pv-auto(); } }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 6px; height: 30px;
+                                            Text { text: "De la paleta:"; color: Tema.texto-2; font-size: 12px; vertical-alignment: center; }
+                                            for m[i] in root.paleta: Rectangle {
+                                                width: 30px; border-radius: 5px; background: m.color; border-width: 1px; border-color: Tema.linea;
+                                                TouchArea { mouse-cursor: pointer; clicked => { root.pv-paleta(i); } }
+                                            }
+                                            Rectangle { }
+                                        }
+                                    }
+                                }
+                                HorizontalLayout {
                                     spacing: 8px; height: 28px;
+                                    Text { text: "Legibilidad"; color: Tema.texto; font-size: 14px; font-weight: 700; vertical-alignment: center; }
+                                    Rectangle { }
+                                    Boton { texto: "Crear informe"; principal: true; height: 28px; clic => { root.pv-informe(); } }
+                                }
+                                for c[i] in root.pv-checks: HorizontalLayout {
+                                    spacing: 8px; height: 24px;
                                     Text { text: c.ok ? "✓" : "✕"; color: c.ok ? #4ade80 : #f87171; font-size: 14px; font-weight: 700; width: 16px; vertical-alignment: center; }
                                     Text { text: c.nombre; color: Tema.texto; font-size: 12px; vertical-alignment: center; }
                                     Rectangle { }
                                     Text { text: c.valor; color: Tema.texto-2; font-family: Tema.mono; font-size: 12px; vertical-alignment: center; }
-                                    if !c.ok && c.arreglable: Boton { texto: "Arreglar"; height: 26px; clic => { root.pv-arreglar(i); } }
+                                    if !c.ok && c.arreglable: Boton { texto: "Arreglar"; height: 22px; clic => { root.pv-arreglar(i); } }
                                 }
                             }
                         }

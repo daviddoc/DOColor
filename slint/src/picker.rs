@@ -76,13 +76,26 @@ fn a_pantallas(c: Captured, mons: &[(MonitorHandle, [i32; 4])]) -> Vec<(usize, S
         Captured::Monitors(v) => {
             // cada captura se empareja con el monitor cuya posición esté más cerca
             let mut fuera = Vec::new();
-            for Mon { rect, w, h, rgba } in v {
-                let i = rects
-                    .iter()
-                    .enumerate()
-                    .min_by_key(|(_, r)| (r[0] - rect[0]).abs() + (r[1] - rect[1]).abs())
-                    .map(|(i, _)| i)
-                    .unwrap_or(0);
+            for Mon { nombre, rect, w, h, rgba } in v {
+                // primero por nombre de salida; si no, por posición o, en su defecto, por tamaño de imagen
+                let por_nombre = nombre.as_ref().and_then(|n| mons.iter().position(|m| m.0.name().as_deref() == Some(n.as_str())));
+                let i = por_nombre.unwrap_or_else(|| {
+                    if nombre.is_some() {
+                        rects
+                            .iter()
+                            .enumerate()
+                            .min_by_key(|(_, r)| ((r[2] as i64 * r[3] as i64) - (w as i64 * h as i64)).abs())
+                            .map(|(i, _)| i)
+                            .unwrap_or(0)
+                    } else {
+                        rects
+                            .iter()
+                            .enumerate()
+                            .min_by_key(|(_, r)| (r[0] - rect[0]).abs() + (r[1] - rect[1]).abs())
+                            .map(|(i, _)| i)
+                            .unwrap_or(0)
+                    }
+                });
                 fuera.push((i, buffer(w, h, &rgba)));
             }
             fuera
@@ -194,14 +207,17 @@ fn refrescar(p: &Pantalla) {
         }
     }
     let c = pixel(p, p.px.get(), p.py.get()).unwrap_or([0, 0, 0]);
-    let escala = p.ui.window().scale_factor().max(0.1);
+    let sz = p.ui.window().size();
+    let k = p.ui.window().scale_factor().max(0.1);
+    let (lw, lh) = (sz.width as f32 / k, sz.height as f32 / k);
+    let (ex, ey) = (lw.max(1.0) / p.buf.width() as f32, lh.max(1.0) / p.buf.height() as f32);
     p.ui.set_grid(g);
     p.ui.set_loupe(Image::from_rgba8(l));
     p.ui.set_hex(hex(c).into());
     p.ui.set_info(format!("rgb({}, {}, {})\nx {}   y {}", c[0], c[1], c[2], p.px.get(), p.py.get()).into());
     p.ui.set_swatch(Color::from_rgb_u8(c[0], c[1], c[2]));
-    p.ui.set_lupa_x(p.px.get() as f32 / escala);
-    p.ui.set_lupa_y(p.py.get() as f32 / escala);
+    p.ui.set_lupa_x(p.px.get() as f32 * ex);
+    p.ui.set_lupa_y(p.py.get() as f32 * ey);
 }
 
 fn conectar(p: &Rc<Pantalla>, idx: usize) {
@@ -209,9 +225,10 @@ fn conectar(p: &Rc<Pantalla>, idx: usize) {
     p.ui.on_moved(move |mx, my| {
         let Some(p) = d.upgrade() else { return };
         ACTIVA.set(idx);
-        let k = p.ui.window().scale_factor();
-        p.px.set((mx * k).round() as i32);
-        p.py.set((my * k).round() as i32);
+        // del tamaño lógico de la ventana a los píxeles de la captura (vale con cualquier escala)
+        let (lw, lh) = (p.ui.window().size().width as f32 / p.ui.window().scale_factor(), p.ui.window().size().height as f32 / p.ui.window().scale_factor());
+        p.px.set(((mx / lw.max(1.0)) * p.buf.width() as f32).round().clamp(0.0, p.buf.width() as f32 - 1.0) as i32);
+        p.py.set(((my / lh.max(1.0)) * p.buf.height() as f32).round().clamp(0.0, p.buf.height() as f32 - 1.0) as i32);
         refrescar(&p);
     });
     p.ui.on_picked(|| elegir());

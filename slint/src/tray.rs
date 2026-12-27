@@ -3,6 +3,8 @@ use crate::Orden;
 
 const ICONO: &[u8] = include_bytes!("../assets/tray.png");
 
+const ICONOS_LINUX: [&[u8]; 3] = [include_bytes!("../assets/tray-16.png"), include_bytes!("../assets/tray-24.png"), ICONO];
+
 fn icono_rgba() -> Option<(Vec<u8>, u32, u32)> {
     let d = crate::capture::decode_png(ICONO).ok()?;
     Some((d.rgba, d.w, d.h))
@@ -22,11 +24,18 @@ pub fn iniciar(enviar: fn(Orden)) {
             "DOColor".into()
         }
         fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-            let Some((mut data, w, h)) = icono_rgba() else { return vec![] };
-            for p in data.chunks_exact_mut(4) {
-                p.rotate_right(1); // RGBA → ARGB
-            }
-            vec![ksni::Icon { width: w as i32, height: h as i32, data }]
+            // 16, 24 y 32 px: la bandeja elige el que mejor encaja con su tamaño
+            ICONOS_LINUX
+                .iter()
+                .filter_map(|png| crate::capture::decode_png(png).ok())
+                .map(|d| {
+                    let mut data = d.rgba;
+                    for p in data.chunks_exact_mut(4) {
+                        p.rotate_right(1); // RGBA → ARGB
+                    }
+                    ksni::Icon { width: d.w as i32, height: d.h as i32, data }
+                })
+                .collect()
         }
         fn activate(&mut self, _x: i32, _y: i32) {
             (self.0)(Orden::Elegir);
