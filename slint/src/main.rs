@@ -75,6 +75,7 @@ fn main() {
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
+        .with_winit_window_attributes_hook(picker::atributos_ventana)
         .select()
         .expect("no se pudo iniciar la interfaz");
 

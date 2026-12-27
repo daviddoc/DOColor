@@ -22,7 +22,18 @@ thread_local! {
     static ACTIVA: Cell<usize> = const { Cell::new(0) };
     static CUADRICULA: Cell<i32> = const { Cell::new(15) };
     /// Si hay destino, el color elegido (o None si se cancela) va allí en vez de al portapapeles.
+    /// Monitores en los que se crearán, por orden, las próximas ventanas de lupa (se piden ya al crearlas: en Wayland
+    /// pedirlo después no siempre lo respeta el compositor y todas acababan en la misma pantalla).
+    static COLA_MONITORES: RefCell<std::collections::VecDeque<MonitorHandle>> = const { RefCell::new(std::collections::VecDeque::new()) };
     static DESTINO: Cell<Option<fn(Option<[u8; 3]>)>> = const { Cell::new(None) };
+}
+
+/// Gancho de creación de ventanas: la siguiente ventana de lupa nace a pantalla completa en su monitor.
+pub fn atributos_ventana(a: slint::winit_030::winit::window::WindowAttributes) -> slint::winit_030::winit::window::WindowAttributes {
+    match COLA_MONITORES.with(|c| c.borrow_mut().pop_front()) {
+        Some(m) => a.with_fullscreen(Some(Fullscreen::Borderless(Some(m)))),
+        None => a,
+    }
 }
 
 /// Cuentagotas cuyo resultado recoge `destino` (el editor).
@@ -147,14 +158,22 @@ fn continuar(c: Captured, primera: PickerWindow) {
         OCUPADO.set(false);
         return;
     }
-    let mut primera = Some(primera);
+    // la ventana de prueba se cierra: cada ventana de lupa nace ya en su monitor
+    let _ = primera.hide();
+    drop(primera);
+    COLA_MONITORES.with(|c| {
+        let mut c = c.borrow_mut();
+        c.clear();
+        for (i, _) in &pantallas {
+            if let Some((m, _)) = mons.get(*i) {
+                c.push_back(m.clone());
+            }
+        }
+    });
     let mut lista = Vec::new();
-    for (n, (i, buf)) in pantallas.into_iter().enumerate() {
-        let ui = if n == 0 { primera.take().unwrap() } else {
-            let u = PickerWindow::new().expect("ventana de lupa");
-            let _ = u.show();
-            u
-        };
+    for (i, buf) in pantallas.into_iter() {
+        let ui = PickerWindow::new().expect("ventana de lupa");
+        let _ = ui.show();
         match mons.get(i) {
             Some((m, _)) => pantalla_completa(ui.as_weak(), m.clone(), 0),
             None => ui.window().set_fullscreen(true),
@@ -265,6 +284,7 @@ fn conectar(p: &Rc<Pantalla>, idx: usize) {
 }
 
 fn cerrar() {
+    COLA_MONITORES.with(|c| c.borrow_mut().clear());
     SESION.with(|s| {
         for p in s.borrow_mut().drain(..) {
             let _ = p.ui.hide();
