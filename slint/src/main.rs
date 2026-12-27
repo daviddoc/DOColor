@@ -5,6 +5,8 @@ mod capture;
 mod color;
 mod desktop;
 mod editor;
+mod gradiente;
+mod imagen;
 mod ipc;
 mod picker;
 mod portapapeles;
@@ -54,14 +56,15 @@ fn atajo_global() {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("DOColor\n  --pick     toma un color de la pantalla y lo copia\n  --editor   abre el editor de color\n  (sin opciones: queda en la bandeja)");
+        println!("DOColor\n  --pick     toma un color de la pantalla y lo copia\n  --editor   abre el editor de color\n  --imagen R abre el editor con la imagen R para sacar su paleta\n  (sin opciones: queda en la bandeja)");
         return;
     }
     let elegir = args.iter().any(|a| a == "--pick");
     let editor = args.iter().any(|a| a == "--editor");
+    let imagen = args.iter().position(|a| a == "--imagen").and_then(|i| args.get(i + 1)).cloned();
 
     // ya hay una copia en marcha: se le pasa la orden y se termina
-    if ipc::enviar(if elegir { "pick" } else if editor { "editor" } else { "hola" }) {
+    if ipc::enviar(&if elegir { "pick".to_string() } else if let Some(r) = &imagen { format!("imagen:{r}") } else if editor { "editor".to_string() } else { "hola".to_string() }) {
         return;
     }
 
@@ -77,6 +80,10 @@ fn main() {
     ipc::escuchar(|orden| match orden.as_str() {
         "pick" => ejecutar(Orden::Elegir),
         "editor" => ejecutar(Orden::Editor),
+        o if o.starts_with("imagen:") => {
+            let ruta = o["imagen:".len()..].to_string();
+            let _ = slint::invoke_from_event_loop(move || editor::abrir_imagen(&ruta));
+        }
         _ => {
             let _ = slint::invoke_from_event_loop(|| {
                 toast::mostrar("DOColor está en la bandeja", "Ctrl+Alt+C o clic en el icono", slint::Color::from_rgb_u8(236, 72, 153), 2500)
@@ -88,6 +95,8 @@ fn main() {
 
     if elegir {
         picker::iniciar();
+    } else if let Some(r) = imagen {
+        editor::abrir_imagen(&r);
     } else if editor {
         editor::abrir();
     } else {

@@ -1,6 +1,8 @@
 // Ventana del editor: estado, pantallas Color y Paleta, y su enlace con la interfaz Slint.
 use crate::color::{self, Azar, Color, Espacio, Rueda};
-use crate::{Derivado, EditorWindow, Fila, Muestra};
+use crate::gradiente::{self, Punto, Suavizado, Tipo, SUAVIZADOS};
+use crate::imagen::{self, Img};
+use crate::{Derivado, EditorWindow, Fila, Muestra, PuntoG};
 use slint::{ComponentHandle, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 use std::cell::RefCell;
 use std::time::Duration;
@@ -21,7 +23,25 @@ struct Estado {
     armonia: usize, // 0 = automática
     azar: Azar,
     tono_pintado: f64,
+    // degradado
+    grad: Vec<Punto>,
+    g_tipo: usize,
+    g_ang: f64,
+    g_suave: usize,
+    g_sel: usize,
+    g_cmp: bool,
+    g_arr: Option<usize>,
+    // imagen
+    img: Option<Img>,
+    img_nueva: bool,
+    img_k: usize,
+    img_pal: Vec<(Color, f64)>,
+    img_pin: Option<Color>,
 }
+
+const TIPOS: [Tipo; 3] = [Tipo::Lineal, Tipo::Radial, Tipo::Conico];
+const GW: usize = 800;
+const GH: usize = 300;
 
 thread_local! {
     static ESTADO: RefCell<Estado> = RefCell::new(cargar());
@@ -57,12 +77,36 @@ fn cargar() -> Estado {
         armonia: 0,
         azar: Azar::de_reloj(),
         tono_pintado: -1.0,
+        grad: vec![],
+        g_tipo: 0,
+        g_ang: 90.0,
+        g_suave: 0,
+        g_sel: 0,
+        g_cmp: false,
+        g_arr: None,
+        img: None,
+        img_nueva: false,
+        img_k: 6,
+        img_pal: vec![],
+        img_pin: None,
     };
+    e.grad = degradado_inicial(&e.col);
     if let Some(t) = ruta_estado().and_then(|r| std::fs::read_to_string(r).ok()) {
         for l in t.lines() {
             if let Some(h) = l.strip_prefix("color=") {
                 if let Some(c) = color::parse(h) {
                     e.col = c;
+                }
+            } else if let Some(h) = l.strip_prefix("degradado=") {
+                let v: Vec<Punto> = h
+                    .split(',')
+                    .filter_map(|it| {
+                        let (hx, ps) = it.split_once(':')?;
+                        Some(Punto { color: color::parse(hx)?, pos: ps.parse::<f64>().ok()?.clamp(0.0, 1.0) })
+                    })
+                    .collect();
+                if v.len() >= 2 {
+                    e.grad = v;
                 }
             } else if let Some(h) = l.strip_prefix("paleta=") {
                 for it in h.split(',').take(MAX_PALETA) {
@@ -77,13 +121,19 @@ fn cargar() -> Estado {
     e
 }
 
+fn degradado_inicial(c: &Color) -> Vec<Punto> {
+    let fin = Color { l: (c.l + 0.12).min(0.92), c: c.c, h: (c.h + 70.0) % 360.0, a: 1.0 };
+    vec![Punto { color: *c, pos: 0.0 }, Punto { color: fin, pos: 1.0 }]
+}
+
 fn guardar() {
     let Some(r) = ruta_estado() else { return };
     let t = estado(|e| {
         format!(
-            "color={}\npaleta={}\n",
+            "color={}\npaleta={}\ndegradado={}\n",
             e.col.hex(),
-            e.pal.iter().map(|(c, l)| format!("{}:{}", c.hex(), if *l { 1 } else { 0 })).collect::<Vec<_>>().join(",")
+            e.pal.iter().map(|(c, l)| format!("{}:{}", c.hex(), if *l { 1 } else { 0 })).collect::<Vec<_>>().join(","),
+            e.grad.iter().map(|p| format!("{}:{}", p.color.hex(), color::fx(p.pos, 4))).collect::<Vec<_>>().join(",")
         )
     });
     if let Some(d) = r.parent() {
@@ -164,6 +214,80 @@ fn refrescar() {
         w.set_exportar_abierto(exportar);
         let cols: Vec<Color> = pal.iter().map(|p| p.0).collect();
         w.set_exportar_texto(color::exportar(color::FORMATOS_EXPORTAR[formato], &cols).into());
+    });
+    match pantalla {
+        2 => refrescar_grad(),
+        3 => refrescar_img(),
+        _ => {}
+    }
+}
+
+fn imagen_rgba(v: &[u8], w: usize, h: usize) -> slint::Image {
+    imagen(v, w, h)
+}
+
+fn refrescar_grad() {
+    let (grad, tipo, ang, suave, sel, cmp) = estado(|e| (e.grad.clone(), e.g_tipo, e.g_ang, e.g_suave, e.g_sel, e.g_cmp));
+    let su = SUAVIZADOS[suave];
+    let img = gradiente::pintar(&grad, TIPOS[tipo], ang, su, GW, GH);
+    let barra = gradiente::pintar(&grad, Tipo::Lineal, 90.0, su, GW, 26);
+    let tiras: Vec<slint::Image> = if cmp {
+        SUAVIZADOS.iter().map(|s| imagen_rgba(&gradiente::pintar(&grad, Tipo::Lineal, 90.0, *s, GW, 32), GW, 32)).collect()
+    } else {
+        vec![]
+    };
+    let css = gradiente::css(&grad, TIPOS[tipo], ang, su);
+    ui(|w| {
+        w.set_grad_img(imagen_rgba(&img, GW, GH));
+        w.set_grad_barra(imagen_rgba(&barra, GW, 26));
+        w.set_grad_tiras(ModelRc::new(VecModel::from(tiras)));
+        w.set_grad_tipo(tipo as i32);
+        w.set_grad_suave(suave as i32);
+        w.set_grad_angulo(ang as f32);
+        w.set_grad_css(css.into());
+        w.set_grad_comparar(cmp);
+        let pts: Vec<PuntoG> = grad.iter().enumerate().map(|(i, p)| PuntoG { x: p.pos as f32, color: rgb(&p.color), sel: i == sel }).collect();
+        w.set_puntos(ModelRc::new(VecModel::from(pts)));
+        if let Some(p) = grad.get(sel) {
+            w.set_grad_hay_sel(true);
+            w.set_grad_sel_color(rgb(&p.color));
+            w.set_grad_hex_texto(p.color.hex().into());
+            w.set_grad_sel_pos((p.pos * 100.0).round() as i32);
+        } else {
+            w.set_grad_hay_sel(false);
+        }
+    });
+}
+
+fn refrescar_img() {
+    let (hay, dims, k, pal, nueva) = estado(|e| {
+        let n = e.img_nueva;
+        e.img_nueva = false;
+        (e.img.is_some(), e.img.as_ref().map(|i| (i.w, i.h)).unwrap_or((0, 0)), e.img_k, e.img_pal.clone(), n)
+    });
+    if nueva {
+        let im = estado(|e| e.img.as_ref().map(|i| imagen_rgba(&i.rgba, i.w as usize, i.h as usize)));
+        ui(|w| {
+            if let Some(im) = im {
+                w.set_img_imagen(im);
+            }
+        });
+    }
+    let pin = estado(|e| e.img_pin);
+    ui(|w| {
+        w.set_img_hay(hay);
+        w.set_img_w(dims.0 as i32);
+        w.set_img_h(dims.1 as i32);
+        w.set_img_k(k as i32);
+        w.set_img_paleta(ModelRc::new(VecModel::from(pal.iter().map(|(c, _)| muestra(c, false)).collect::<Vec<_>>())));
+        w.set_img_porcentajes(ModelRc::new(VecModel::from(pal.iter().map(|(_, f)| SharedString::from(format!("{} %", (f * 100.0).round() as i32))).collect::<Vec<_>>())));
+        match pin {
+            Some(c) => {
+                w.set_img_pin_color(rgb(&c));
+                w.set_img_pin_hex(c.hex().into());
+            }
+            None => w.set_img_pin_hex("".into()),
+        }
     });
 }
 
@@ -258,6 +382,98 @@ fn volver_del_cuentagotas() {
     }
 }
 
+fn repartidos(cs: &[Color]) -> Vec<Punto> {
+    let n = cs.len();
+    cs.iter().enumerate().map(|(i, c)| Punto { color: *c, pos: if n > 1 { i as f64 / (n - 1) as f64 } else { 0.0 } }).collect()
+}
+
+fn refrescar_grad_sin_texto() {
+    // al escribir un HEX no se reescribe el texto que está tecleando la persona
+    let t = ui(|w| w.get_grad_hex_texto());
+    refrescar_grad();
+    if let Some(t) = t {
+        ui(|w| w.set_grad_hex_texto(t));
+    }
+}
+
+fn pixel_de(img: Option<&Img>, fx: f32, fy: f32) -> Option<Color> {
+    let i = img?;
+    if !(0.0..1.0).contains(&fx) || !(0.0..1.0).contains(&fy) {
+        return None;
+    }
+    let (x, y) = ((fx * i.w as f32) as usize, (fy * i.h as f32) as usize);
+    let o = (y * i.w as usize + x) * 4;
+    let p = i.rgba.get(o..o + 3)?;
+    Some(color::from_srgb(p[0] as f64 / 255.0, p[1] as f64 / 255.0, p[2] as f64 / 255.0))
+}
+
+fn extraer() {
+    estado(|e| {
+        if let Some(i) = &e.img {
+            e.img_pal = color::extraer_paleta(&i.rgba, e.img_k);
+        }
+    });
+}
+
+fn poner_imagen(i: Img) {
+    estado(|e| {
+        e.img = Some(i);
+        e.img_nueva = true;
+        e.img_pin = None;
+        e.pantalla = 3;
+    });
+    extraer();
+    refrescar();
+}
+
+fn al_cargar_imagen(r: Option<Result<Img, String>>) {
+    match r {
+        Some(Ok(i)) => poner_imagen(i),
+        Some(Err(e)) => aviso(&e),
+        None => {}
+    }
+}
+
+fn pegar_imagen_silencioso() -> bool {
+    match imagen::desde_portapapeles() {
+        Some(i) => {
+            poner_imagen(i);
+            true
+        }
+        None => false,
+    }
+}
+
+fn pegar_imagen() {
+    if !pegar_imagen_silencioso() {
+        aviso("No hay ninguna imagen en el portapapeles");
+    }
+}
+
+fn al_elegir_para_degradado(r: Option<[u8; 3]>) {
+    if let Some([rr, g, b]) = r {
+        let c = color::from_srgb(rr as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0);
+        estado(|e| {
+            let i = e.g_sel;
+            if let Some(p) = e.grad.get_mut(i) {
+                p.color = c;
+            }
+        });
+        guardar();
+    }
+    volver_del_cuentagotas();
+    refrescar();
+}
+
+/// Abre una imagen desde la línea de órdenes (`--imagen ruta`).
+pub fn abrir_imagen(ruta: &str) {
+    abrir();
+    match imagen::desde_ruta(std::path::Path::new(ruta)) {
+        Ok(i) => poner_imagen(i),
+        Err(e) => aviso(&e),
+    }
+}
+
 fn al_elegir_color(r: Option<[u8; 3]>) {
     if let Some([rr, g, b]) = r {
         poner_color(color::from_srgb(rr as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0));
@@ -342,6 +558,210 @@ fn conectar(w: &EditorWindow) {
             generar(); // como Coolors: la paleta nunca se ve vacía al entrar
         } else {
             refrescar();
+        }
+    });
+
+    // Degradado
+    w.on_g_tipo(|i| {
+        estado(|e| e.g_tipo = i as usize);
+        refrescar();
+    });
+    w.on_g_suave(|i| {
+        estado(|e| e.g_suave = i as usize);
+        guardar();
+        refrescar();
+    });
+    w.on_g_angulo(|x| {
+        estado(|e| e.g_ang = (x.clamp(0.0, 1.0) as f64 * 360.0).round());
+        refrescar();
+    });
+    w.on_g_down(|x| {
+        estado(|e| {
+            let x = x as f64;
+            let cerca = e.grad.iter().enumerate().map(|(i, p)| (i, (p.pos - x).abs() * GW as f64)).filter(|(_, d)| *d < 16.0).min_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+            e.g_arr = cerca.map(|(i, _)| i);
+            if let Some(i) = e.g_arr {
+                e.g_sel = i;
+            }
+        });
+        refrescar();
+    });
+    w.on_g_drag(|x| {
+        estado(|e| {
+            if let Some(i) = e.g_arr {
+                if let Some(p) = e.grad.get_mut(i) {
+                    p.pos = (x as f64).clamp(0.0, 1.0);
+                }
+            }
+        });
+        refrescar();
+    });
+    w.on_g_doble(|x| {
+        let x = (x as f64).clamp(0.0, 1.0);
+        estado(|e| {
+            let su = SUAVIZADOS[e.g_suave];
+            let c = gradiente::muestrear(&gradiente::ordenados(&e.grad), x, su);
+            e.grad.push(Punto { color: c, pos: x });
+            e.g_sel = e.grad.len() - 1;
+        });
+        guardar();
+        refrescar();
+    });
+    w.on_g_hex(|t| {
+        if let Some(c) = color::parse(&t) {
+            estado(|e| {
+                let i = e.g_sel;
+                if let Some(p) = e.grad.get_mut(i) {
+                    p.color = c;
+                }
+            });
+            refrescar_grad_sin_texto();
+        }
+    });
+    w.on_g_quitar(|| {
+        estado(|e| {
+            if e.grad.len() > 2 {
+                let i = e.g_sel;
+                e.grad.remove(i);
+                e.g_sel = 0;
+            }
+        });
+        if estado(|e| e.grad.len()) <= 2 {
+            aviso("Un degradado necesita al menos dos puntos");
+        }
+        guardar();
+        refrescar();
+    });
+    w.on_g_color_editor(|| {
+        estado(|e| {
+            let (c, i) = (e.col, e.g_sel);
+            if let Some(p) = e.grad.get_mut(i) {
+                p.color = c;
+            }
+        });
+        guardar();
+        refrescar();
+    });
+    w.on_g_cuentagotas(|| cuentagotas_a(al_elegir_para_degradado));
+    w.on_g_invertir(|| {
+        estado(|e| e.grad.iter_mut().for_each(|p| p.pos = 1.0 - p.pos));
+        guardar();
+        refrescar();
+    });
+    w.on_g_repartir(|| {
+        estado(|e| {
+            let sel_color = e.grad.get(e.g_sel).map(|p| p.color.hex());
+            e.grad = gradiente::ordenados(&e.grad);
+            let n = e.grad.len();
+            for (i, p) in e.grad.iter_mut().enumerate() {
+                p.pos = i as f64 / (n - 1) as f64;
+            }
+            e.g_sel = sel_color.and_then(|h| e.grad.iter().position(|p| p.color.hex() == h)).unwrap_or(0);
+        });
+        guardar();
+        refrescar();
+    });
+    w.on_g_de_paleta(|| {
+        let pal: Vec<Color> = estado(|e| e.pal.iter().map(|p| p.0).collect());
+        if pal.len() < 2 {
+            aviso("La paleta necesita al menos 2 colores");
+            return;
+        }
+        estado(|e| e.grad = repartidos(&pal));
+        estado(|e| e.g_sel = 0);
+        guardar();
+        refrescar();
+    });
+    w.on_g_a_paleta(|| {
+        let cs: Vec<Color> = estado(|e| gradiente::ordenados(&e.grad).iter().map(|p| p.color).collect());
+        let n = añadir(&cs);
+        guardar();
+        refrescar();
+        aviso(&if n == 0 { "La paleta ya tiene 12 colores".to_string() } else { format!("Añadidos {n} colores a la paleta") });
+    });
+    w.on_g_comparar(|| {
+        estado(|e| e.g_cmp = !e.g_cmp);
+        refrescar();
+    });
+    w.on_g_copiar_imagen(|| {
+        let (g, t, a, s) = estado(|e| (e.grad.clone(), e.g_tipo, e.g_ang, e.g_suave));
+        let (cw, ch) = (1200, 450);
+        let px = gradiente::pintar(&g, TIPOS[t], a, SUAVIZADOS[s], cw, ch);
+        crate::portapapeles::copiar_imagen(cw, ch, &px);
+        aviso("Imagen del degradado copiada");
+    });
+
+    // Imagen
+    w.on_i_abrir(|| imagen::elegir_archivo(al_cargar_imagen));
+    w.on_i_pegar(|| pegar_imagen());
+    w.on_pegar(|| {
+        // Ctrl+V: una imagen va a Imagen; si no, se leen colores de texto para la paleta
+        if !pegar_imagen_silencioso() {
+            ui(|w| w.invoke_pal_pegar());
+        }
+    });
+    w.on_i_mover(|fx, fy| {
+        let c = estado(|e| pixel_de(e.img.as_ref(), fx, fy));
+        if let Some(c) = c {
+            ui(|w| {
+                w.set_img_hover_color(rgb(&c));
+                w.set_img_hover_hex(c.hex().into());
+            });
+        }
+    });
+    w.on_i_clic(|fx, fy| {
+        let c = estado(|e| pixel_de(e.img.as_ref(), fx, fy));
+        if let Some(c) = c {
+            estado(|e| e.img_pin = Some(c));
+            refrescar_img();
+        }
+    });
+    w.on_i_k(|d| {
+        estado(|e| {
+            e.img_k = (e.img_k as i32 + d).clamp(2, 12) as usize;
+        });
+        extraer();
+        refrescar_img();
+    });
+    w.on_i_a_paleta(|| {
+        let cs: Vec<Color> = estado(|e| e.img_pal.iter().map(|p| p.0).collect());
+        estado(|e| {
+            e.pal = cs.iter().take(MAX_PALETA).map(|c| (*c, false)).collect();
+            e.sel = None;
+            e.editando = None;
+            e.pantalla = 1;
+        });
+        guardar();
+        refrescar();
+        aviso("Paleta de la imagen enviada");
+    });
+    w.on_i_a_degradado(|| {
+        let mut cs: Vec<Color> = estado(|e| e.img_pal.iter().map(|p| p.0).collect());
+        if cs.len() < 2 {
+            return;
+        }
+        cs.sort_by(|a, b| b.l.partial_cmp(&a.l).unwrap());
+        estado(|e| {
+            e.grad = repartidos(&cs);
+            e.g_sel = 0;
+            e.pantalla = 2;
+        });
+        guardar();
+        refrescar();
+    });
+    w.on_i_usar_pin(|| {
+        if let Some(c) = estado(|e| e.img_pin) {
+            poner_color(c);
+            estado(|e| e.pantalla = 0);
+            guardar();
+            refrescar_sin_hex_y_texto();
+        }
+    });
+    w.on_i_pin_a_paleta(|| {
+        if let Some(c) = estado(|e| e.img_pin) {
+            let n = añadir(&[c]);
+            guardar();
+            aviso(if n == 0 { "La paleta ya tiene 12 colores" } else { "Color añadido a la paleta" });
         }
     });
 
@@ -455,6 +875,11 @@ pub fn abrir() {
     w.window().on_close_requested(|| {
         let _ = slint::invoke_from_event_loop(|| {
             VENTANA.with(|v| *v.borrow_mut() = None);
+            estado(|e| {
+                e.img = None;
+                e.img_pal.clear();
+                e.img_pin = None;
+            });
             #[cfg(target_os = "linux")]
             unsafe {
                 libc::malloc_trim(0);

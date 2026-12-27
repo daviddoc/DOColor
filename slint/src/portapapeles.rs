@@ -22,3 +22,13 @@ pub fn leer() -> Option<String> {
     }
     g.as_mut()?.get_text().ok()
 }
+
+pub fn copiar_imagen(w: usize, h: usize, rgba: &[u8]) {
+    let Ok(mut g) = CB.lock() else { return };
+    if g.is_none() {
+        *g = arboard::Clipboard::new().ok();
+    }
+    if let Some(c) = g.as_mut() {
+        let _ = c.set_image(arboard::ImageData { width: w, height: h, bytes: std::borrow::Cow::Borrowed(rgba) });
+    }
+}

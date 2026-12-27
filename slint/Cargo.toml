@@ -11,10 +11,12 @@ path = "src/main.rs"
 [dependencies]
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "unstable-winit-030"] }
 interprocess = "2"
-arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+arboard = { version = "3", features = ["wayland-data-control"] }
 png = "0.18"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
 tokio = { version = "1", features = ["rt", "time"] }
 ashpd = { version = "0.11", default-features = false, features = ["tokio"] }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
@@ -24,6 +26,7 @@ ksni = { version = "0.3", features = ["blocking"] }
 global-hotkey = "0.7"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+rfd = "0.15"
 xcap = "0.7"
 tray-icon = "0.21"
 global-hotkey = "0.7"

@@ -3,6 +3,7 @@
 
 export struct Fila { nombre: string, valor: string }
 export struct Muestra { color: color, hex: string, texto: color, bloqueado: bool }
+export struct PuntoG { x: float, color: color, sel: bool }
 export struct Derivado { nombre: string, colores: [Muestra], anadible: bool }
 
 global Tema {
@@ -109,6 +110,32 @@ component Tira inherits Rectangle {
     }
 }
 
+component Segmentos inherits Rectangle {
+    in property <[string]> opciones;
+    in property <int> actual;
+    callback elegir(int);
+    height: 34px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Tema.linea;
+    clip: true;
+    HorizontalLayout {
+        for o[i] in root.opciones: Rectangle {
+            background: root.actual == i ? Tema.acento : (ta.has-hover ? Tema.panel-alto : Tema.panel);
+            min-width: t.preferred-width + 26px;
+            t := Text {
+                text: o;
+                color: root.actual == i ? #ffffff : Tema.texto;
+                font-size: 13px;
+                font-weight: root.actual == i ? 700 : 500;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            ta := TouchArea { clicked => { root.elegir(i); } }
+        }
+    }
+}
+
 export component EditorWindow inherits Window {
     title: "DOColor";
     icon: @image-url("../assets/icon-512.png");
@@ -147,6 +174,35 @@ export component EditorWindow inherits Window {
     in property <int> formato: 0;
     in property <string> exportar-texto;
 
+
+    // pantalla Degradado
+    in property <image> grad-img;
+    in property <image> grad-barra;
+    in property <[image]> grad-tiras;
+    in property <[PuntoG]> puntos;
+    in property <int> grad-tipo: 0;
+    in property <int> grad-suave: 0;
+    in property <float> grad-angulo: 90;
+    in property <string> grad-css;
+    in property <bool> grad-comparar: false;
+    in property <bool> grad-hay-sel: false;
+    in property <color> grad-sel-color: #000000;
+    in-out property <string> grad-hex-texto;
+    in property <int> grad-sel-pos: 0;
+
+    // pantalla Imagen
+    in property <image> img-imagen;
+    in property <int> img-w;
+    in property <int> img-h;
+    in property <bool> img-hay: false;
+    in property <[Muestra]> img-paleta;
+    in property <[string]> img-porcentajes;
+    in property <int> img-k: 6;
+    in property <color> img-hover-color: #000000;
+    in property <string> img-hover-hex: "";
+    in property <color> img-pin-color: #000000;
+    in property <string> img-pin-hex: "";
+
     // --- callbacks ---
     callback cuentagotas();
     callback campo-mover(float, float);
@@ -158,6 +214,34 @@ export component EditorWindow inherits Window {
     callback anadir-actual();
     callback terminar-edicion();
     callback ir(int);
+    callback g-tipo(int);
+    callback g-suave(int);
+    callback g-angulo(float);
+    callback g-down(float);
+    callback g-drag(float);
+    callback g-doble(float);
+    callback g-hex(string);
+    callback g-quitar();
+    callback g-color-editor();
+    callback g-cuentagotas();
+    callback g-invertir();
+    callback g-repartir();
+    callback g-de-paleta();
+    callback g-a-paleta();
+    callback g-comparar();
+    callback g-copiar-imagen();
+
+    callback i-abrir();
+    callback i-pegar();
+    callback i-clic(float, float);
+    callback i-mover(float, float);
+    callback i-k(int);
+    callback i-a-paleta();
+    callback i-a-degradado();
+    callback i-usar-pin();
+    callback i-pin-a-paleta();
+    callback pegar();
+
 
     callback generar();
     callback pal-seleccionar(int);
@@ -175,19 +259,22 @@ export component EditorWindow inherits Window {
     fs := FocusScope {
         key-pressed(e) => {
             if (e.text == " " && root.pantalla == 1) { root.generar(); return accept; }
+            if (e.text == "v" && e.modifiers.control) { root.pegar(); return accept; }
             reject
         }
 
         HorizontalLayout {
             // ---------- barra lateral ----------
             Rectangle {
-                width: 84px;
+                width: 92px;
                 background: #131216;
                 VerticalLayout {
                     padding-top: 14px;
                     spacing: 2px;
                     Riel { texto: "Color"; activo: root.pantalla == 0; clic => { root.ir(0); fs.focus(); } }
                     Riel { texto: "Paleta"; activo: root.pantalla == 1; clic => { root.ir(1); fs.focus(); } }
+                    Riel { texto: "Degradado"; activo: root.pantalla == 2; clic => { root.ir(2); fs.focus(); } }
+                    Riel { texto: "Imagen"; activo: root.pantalla == 3; clic => { root.ir(3); fs.focus(); } }
                     Rectangle { }
                 }
                 Rectangle { x: parent.width - 1px; width: 1px; background: Tema.linea; }
@@ -459,6 +546,226 @@ export component EditorWindow inherits Window {
                                 }
                                 Boton { texto: "Copiar al portapapeles"; principal: true; clic => { root.copiar(root.exportar-texto); } }
                             }
+                        }
+                    }
+                }
+
+
+                // ===== Degradado =====
+                if root.pantalla == 2: VerticalLayout {
+                    padding: 22px;
+                    spacing: 14px;
+                    HorizontalLayout {
+                        spacing: 12px;
+                        height: 34px;
+                        Segmentos { opciones: ["Lineal", "Radial", "Cónico"]; actual: root.grad-tipo; elegir(i) => { root.g-tipo(i); } }
+                        Segmentos { opciones: ["Natural", "Sin grises", "Clásico"]; actual: root.grad-suave; elegir(i) => { root.g-suave(i); } }
+                        if root.grad-tipo != 1: Rectangle {
+                            width: 230px;
+                            Text { x: 0px; width: 76px; text: "Ángulo " + Math.round(root.grad-angulo) + "°"; color: Tema.texto; font-size: 13px; vertical-alignment: center; }
+                            Rectangle {
+                                x: 82px; width: 140px; height: 6px; border-radius: 3px; background: Tema.panel-alto;
+                                Rectangle { x: 0px; width: root.grad-angulo / 360 * parent.width; background: Tema.acento; border-radius: 3px; }
+                                Rectangle {
+                                    x: root.grad-angulo / 360 * parent.width - 8px; y: -5px; width: 16px; height: 16px; border-radius: 8px;
+                                    background: #ffffff;
+                                }
+                                TouchArea {
+                                    y: -10px; height: 26px;
+                                    pointer-event(e) => {
+                                        if (e.kind == PointerEventKind.down || (e.kind == PointerEventKind.move && self.pressed)) {
+                                            root.g-angulo(self.mouse-x / self.width);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Rectangle { }
+                        Boton { texto: root.grad-comparar ? "Ocultar comparación" : "Comparar los tres"; clic => { root.g-comparar(); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 28px;
+                        VerticalLayout {
+                            width: 800px;
+                            spacing: 10px;
+                            Rectangle {
+                                height: 300px; border-radius: 8px; clip: true; background: Tema.panel;
+                                Image { source: root.grad-img; width: 800px; height: 300px; }
+                            }
+                            // barra de puntos: arrastrar mueve, doble clic añade
+                            Rectangle {
+                                height: 58px;
+                                Rectangle {
+                                    y: 6px; height: 26px; border-radius: 4px; clip: true;
+                                    Image { source: root.grad-barra; width: parent.width; height: parent.height; }
+                                }
+                                for p[i] in root.puntos: Rectangle {
+                                    x: p.x * 800px - (p.sel ? 13px : 10px);
+                                    y: p.sel ? 22px : 25px;
+                                    width: p.sel ? 26px : 20px; height: p.sel ? 26px : 20px;
+                                    border-radius: self.width / 2;
+                                    background: p.color;
+                                    border-width: p.sel ? 3px : 2px;
+                                    border-color: #ffffff;
+                                }
+                                ta := TouchArea {
+                                    pointer-event(e) => {
+                                        if (e.kind == PointerEventKind.down) { root.g-down(self.mouse-x / self.width); }
+                                        else if (e.kind == PointerEventKind.move && self.pressed) { root.g-drag(self.mouse-x / self.width); }
+                                    }
+                                    double-clicked => { root.g-doble(self.mouse-x / self.width); }
+                                }
+                            }
+                            if root.grad-comparar: VerticalLayout {
+                                spacing: 4px;
+                                height: 3 * 46px + 8px;
+                                for t[i] in root.grad-tiras: VerticalLayout {
+                                    spacing: 2px;
+                                    height: 46px;
+                                    alignment: start;
+                                    Text { text: i == 0 ? "Natural (OKLCH)" : (i == 1 ? "Sin grises (OKLab)" : "Clásico (sRGB)"); color: root.grad-suave == i ? Tema.acento : Tema.texto-2; font-size: 11px; font-weight: root.grad-suave == i ? 700 : 400; }
+                                    Rectangle { height: 28px; border-radius: 4px; clip: true; Image { source: t; width: parent.width; height: parent.height; } }
+                                }
+                            }
+                            Rectangle {
+                                height: 52px; border-radius: 6px; background: Tema.panel; border-width: 1px; border-color: Tema.linea;
+                                Text {
+                                    x: 12px; width: parent.width - 24px; height: parent.height;
+                                    text: root.grad-css; color: Tema.texto; font-family: Tema.mono; font-size: 12px; wrap: word-wrap; vertical-alignment: center;
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px; height: 34px;
+                                Boton { texto: "Copiar CSS"; principal: true; clic => { root.copiar(root.grad-css); } }
+                                Boton { texto: "Copiar como imagen"; clic => { root.g-copiar-imagen(); } }
+                                Rectangle { }
+                            }
+                        }
+                        // punto seleccionado y atajos
+                        VerticalLayout {
+                            spacing: 12px;
+                            alignment: start;
+                            Text { text: "Punto seleccionado"; color: Tema.texto; font-size: 15px; font-weight: 700; }
+                            if root.grad-hay-sel: VerticalLayout {
+                                spacing: 10px;
+                                alignment: start;
+                                HorizontalLayout {
+                                    spacing: 8px; height: 40px;
+                                    Rectangle { width: 40px; border-radius: 6px; background: root.grad-sel-color; border-width: 1px; border-color: Tema.linea; }
+                                    Rectangle {
+                                        border-radius: 6px; background: Tema.panel; border-width: 1px; border-color: Tema.linea;
+                                        TextInput {
+                                            x: 10px; width: parent.width - 20px; text <=> root.grad-hex-texto;
+                                            font-family: Tema.mono; font-size: 16px; color: Tema.texto; vertical-alignment: center; single-line: true;
+                                            edited => { root.g-hex(self.text); }
+                                            accepted => { root.g-hex(self.text); fs.focus(); }
+                                        }
+                                    }
+                                }
+                                Text { text: "Posición: " + root.grad-sel-pos + " %"; color: Tema.texto-2; font-size: 12px; }
+                                Boton { texto: "Usar el color del editor"; clic => { root.g-color-editor(); } }
+                                Boton { texto: "Cuentagotas"; clic => { root.g-cuentagotas(); } }
+                                Boton { texto: "Quitar este punto"; clic => { root.g-quitar(); } }
+                            }
+                            Text { text: "Todo el degradado"; color: Tema.texto; font-size: 15px; font-weight: 700; }
+                            Boton { texto: "Invertir"; clic => { root.g-invertir(); } }
+                            Boton { texto: "Repartir los puntos por igual"; clic => { root.g-repartir(); } }
+                            Boton { texto: "Traer los colores de la paleta"; clic => { root.g-de-paleta(); } }
+                            Boton { texto: "Enviar los colores a la paleta"; clic => { root.g-a-paleta(); } }
+                            Text { text: "Doble clic en la barra añade un punto."; color: Tema.texto-2; font-size: 12px; wrap: word-wrap; }
+                            Rectangle { }
+                        }
+                    }
+                    Rectangle { }
+                }
+
+                // ===== Imagen =====
+                if root.pantalla == 3: VerticalLayout {
+                    padding: 22px;
+                    spacing: 14px;
+                    HorizontalLayout {
+                        spacing: 8px; height: 34px;
+                        Boton { texto: "Abrir imagen…"; principal: !root.img-hay; clic => { root.i-abrir(); } }
+                        Boton { texto: "Pegar imagen  (Ctrl+V)"; clic => { root.i-pegar(); } }
+                        Rectangle { }
+                        if root.img-hay: Text { text: root.img-w + " × " + root.img-h + " px"; color: Tema.texto-2; font-size: 12px; vertical-alignment: center; }
+                    }
+                    if !root.img-hay: Rectangle {
+                        border-radius: 8px; background: Tema.panel; border-width: 1px; border-color: Tema.linea;
+                        VerticalLayout {
+                            alignment: center; spacing: 8px;
+                            Text { text: "Saca la paleta de una foto"; color: Tema.texto; font-size: 20px; font-weight: 700; horizontal-alignment: center; }
+                            Text { text: "Abre un archivo o pega una imagen del portapapeles (por ejemplo, una captura)."; color: Tema.texto-2; font-size: 14px; horizontal-alignment: center; }
+                            Text { text: "Después puedes tocar cualquier punto de la imagen para tomar su color."; color: Tema.texto-2; font-size: 14px; horizontal-alignment: center; }
+                        }
+                    }
+                    if root.img-hay: HorizontalLayout {
+                        spacing: 22px;
+                        Rectangle {
+                            background: #101013; border-radius: 8px; clip: true;
+                            property <length> esc-w: self.width;
+                            property <float> escala: min(self.width / max(1px, root.img-w * 1px), self.height / max(1px, root.img-h * 1px));
+                            property <length> dw: root.img-w * 1px * self.escala;
+                            property <length> dh: root.img-h * 1px * self.escala;
+                            Image {
+                                source: root.img-imagen;
+                                x: (parent.width - parent.dw) / 2; y: (parent.height - parent.dh) / 2;
+                                width: parent.dw; height: parent.dh;
+                            }
+                            TouchArea {
+                                mouse-cursor: crosshair;
+                                pointer-event(e) => {
+                                    if (e.kind == PointerEventKind.move) {
+                                        root.i-mover((self.mouse-x - (parent.width - parent.dw) / 2) / parent.dw, (self.mouse-y - (parent.height - parent.dh) / 2) / parent.dh);
+                                    }
+                                }
+                                clicked => {
+                                    root.i-clic((self.mouse-x - (parent.width - parent.dw) / 2) / parent.dw, (self.mouse-y - (parent.height - parent.dh) / 2) / parent.dh);
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            width: 300px;
+                            spacing: 12px;
+                            HorizontalLayout {
+                                height: 30px; spacing: 8px;
+                                Text { text: "Paleta de la imagen"; color: Tema.texto; font-size: 15px; font-weight: 700; vertical-alignment: center; }
+                                Rectangle { }
+                                Boton { texto: "−"; min-width: 30px; height: 30px; clic => { root.i-k(-1); } }
+                                Text { text: root.img-k; color: Tema.texto; font-size: 14px; font-weight: 700; vertical-alignment: center; width: 20px; horizontal-alignment: center; }
+                                Boton { texto: "+"; min-width: 30px; height: 30px; clic => { root.i-k(1); } }
+                            }
+                            VerticalLayout {
+                                spacing: 4px;
+                                for m[i] in root.img-paleta: Rectangle {
+                                    height: 36px; border-radius: 5px; background: m.color;
+                                    HorizontalLayout {
+                                        padding-left: 12px; padding-right: 12px;
+                                        Text { text: m.hex; color: m.texto; font-family: Tema.mono; font-size: 14px; font-weight: 700; vertical-alignment: center; }
+                                        Rectangle { }
+                                        Text { text: root.img-porcentajes[i]; color: m.texto; font-size: 12px; vertical-alignment: center; }
+                                    }
+                                    TouchArea { clicked => { root.copiar(m.hex); } }
+                                }
+                            }
+                            Boton { texto: "Enviar a la paleta"; principal: true; clic => { root.i-a-paleta(); } }
+                            Boton { texto: "Usar como degradado"; clic => { root.i-a-degradado(); } }
+                            Text { text: "Color bajo el puntero"; color: Tema.texto; font-size: 15px; font-weight: 700; }
+                            HorizontalLayout {
+                                spacing: 8px; height: 34px;
+                                Rectangle { width: 34px; border-radius: 5px; background: root.img-hover-color; border-width: 1px; border-color: Tema.linea; }
+                                Text { text: root.img-hover-hex; color: Tema.texto; font-family: Tema.mono; font-size: 14px; vertical-alignment: center; }
+                            }
+                            Text { text: "Color elegido (clic en la imagen)"; color: Tema.texto; font-size: 15px; font-weight: 700; visible: root.img-pin-hex != ""; }
+                            if root.img-pin-hex != "": HorizontalLayout {
+                                spacing: 8px; height: 34px;
+                                Rectangle { width: 34px; border-radius: 5px; background: root.img-pin-color; border-width: 1px; border-color: Tema.linea; }
+                                Text { text: root.img-pin-hex; color: Tema.texto; font-family: Tema.mono; font-size: 14px; vertical-alignment: center; }
+                                Rectangle { }
+                                Boton { texto: "Usar"; height: 34px; clic => { root.i-usar-pin(); } }
+                                Boton { texto: "+ Paleta"; height: 34px; clic => { root.i-pin-a-paleta(); } }
+                            }
+                            Rectangle { }
                         }
                     }
                 }
