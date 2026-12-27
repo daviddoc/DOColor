@@ -30,6 +30,10 @@ struct Estado {
     armonia: usize, // 0 = automática
     azar: Azar,
     tono_pintado: f64,
+    selector: usize,
+    hsv: [f64; 3],
+    arrastre: u8,
+    campo_clave: (usize, i64),
     // degradado
     grad: Vec<Punto>,
     g_tipo: usize,
@@ -90,6 +94,10 @@ fn cargar() -> Estado {
         armonia: 0,
         azar: Azar::de_reloj(),
         tono_pintado: -1.0,
+        selector: 0,
+        hsv: [200.0, 0.7, 0.9],
+        arrastre: 0,
+        campo_clave: (99, 0),
         grad: vec![],
         g_tipo: 0,
         g_ang: 90.0,
@@ -109,7 +117,10 @@ fn cargar() -> Estado {
             if let Some(h) = l.strip_prefix("color=") {
                 if let Some(c) = color::parse(h) {
                     e.col = c;
+                    e.hsv = color::color_a_hsv(&c);
                 }
+            } else if let Some(h) = l.strip_prefix("selector=") {
+                e.selector = h.trim().parse::<usize>().unwrap_or(0).min(3);
             } else if let Some(h) = l.strip_prefix("degradado=") {
                 let v: Vec<Punto> = h
                     .split(',')
@@ -143,8 +154,9 @@ fn guardar() {
     let Some(r) = ruta_estado() else { return };
     let t = estado(|e| {
         format!(
-            "color={}\npaleta={}\ndegradado={}\n",
+            "color={}\nselector={}\npaleta={}\ndegradado={}\n",
             e.col.hex(),
+            e.selector,
             e.pal.iter().map(|(c, l)| format!("{}:{}", c.hex(), if *l { 1 } else { 0 })).collect::<Vec<_>>().join(","),
             e.grad.iter().map(|p| format!("{}:{}", p.color.hex(), color::fx(p.pos, 4))).collect::<Vec<_>>().join(",")
         )
@@ -189,22 +201,63 @@ fn derivados(c: &Color) -> Vec<(String, Vec<Color>, bool)> {
 // ---------- refresco de la interfaz ----------
 fn refrescar() {
     let (col, pal, sel, editando, pantalla, formato, exportar, armonia, repintar) = estado(|e| {
-        let repintar = (e.tono_pintado - e.col.h).abs() > 0.05 && e.col.c > 1e-4 || e.tono_pintado < 0.0;
+        let clave = match e.selector {
+            0 => (0, (e.hsv[0] * 10.0) as i64),
+            1 => (1, (e.hsv[0] * 10.0) as i64),
+            2 => (2, (e.hsv[2] * 200.0) as i64),
+            _ => (3, if e.col.c > 1e-4 { (e.col.h * 10.0) as i64 } else { e.campo_clave.1 }),
+        };
+        let repintar = clave != e.campo_clave;
         if repintar {
-            e.tono_pintado = e.col.h;
+            e.campo_clave = clave;
         }
         (e.col, e.pal.clone(), e.sel, e.editando, e.pantalla, e.formato, e.exportar, e.armonia, repintar)
     });
     ui(|w| {
         w.set_pantalla(pantalla);
         w.set_editando(editando.map(|i| i as i32).unwrap_or(-1));
+        let (sel_, hsv) = estado(|e| (e.selector, e.hsv));
+        w.set_selector(sel_ as i32);
+        w.set_anillo_visible(sel_ == 1);
+        w.set_barra_visible(sel_ != 1);
         if repintar {
-            w.set_campo(imagen(&color::pintar_campo(col.h, LADO_CAMPO, FONDO_CAMPO), LADO_CAMPO, LADO_CAMPO));
+            let n = LADO_CAMPO;
+            let px = match sel_ {
+                0 => color::pintar_cuadrado(hsv[0], n),
+                1 => color::pintar_triangulo(hsv[0], n),
+                2 => color::pintar_rueda(hsv[2], n),
+                _ => color::pintar_campo(col.h, n, FONDO_CAMPO),
+            };
+            w.set_campo(imagen(&px, n, n));
+            // la barra de debajo: tonos (cuadrado y OKLCH) o valor (rueda)
+            let barra = match sel_ {
+                2 => color::pintar_barra_valor(hsv[0], hsv[1], 512, 8),
+                0 => color::pintar_barra_hsv(512, 8),
+                _ => color::pintar_barra_tono(512, 8),
+            };
+            w.set_barra_tono(imagen(&barra, 512, 8));
         }
-        let (cx, cy) = color::posicion_en_campo(&col);
+        let (cx, cy, tx) = match sel_ {
+            0 => (hsv[1], 1.0 - hsv[2], hsv[0] / 360.0),
+            1 => {
+                let p = color::punto_en_triangulo(hsv[0], hsv[1], hsv[2]);
+                let a = color::punto_en_anillo(hsv[0]);
+                w.set_anillo_x(a[0] as f32);
+                w.set_anillo_y(a[1] as f32);
+                (p[0], p[1], 0.0)
+            }
+            2 => {
+                let p = color::punto_en_rueda(hsv[0], hsv[1]);
+                (p[0], p[1], hsv[2])
+            }
+            _ => {
+                let (a, b) = color::posicion_en_campo(&col);
+                (a, b, col.h / 360.0)
+            }
+        };
         w.set_campo_x(cx as f32);
         w.set_campo_y(cy as f32);
-        w.set_tono_x((col.h / 360.0) as f32);
+        w.set_tono_x(tx as f32);
         w.set_color_actual(rgb(&col));
         let [r, g, b] = color::color_encima(&col);
         w.set_texto_sobre(slint::Color::from_rgb_u8(r, g, b));
@@ -501,12 +554,22 @@ fn copiar(t: &str) {
 fn poner_color(c: Color) {
     estado(|e| {
         e.col = c;
+        // el tono y la saturación no cambian si el color es gris o negro (no tienen)
+        let [h, sat, v] = color::color_a_hsv(&c);
+        e.hsv = [if sat < 1e-3 || v < 1e-3 { e.hsv[0] } else { h }, if v < 1e-3 { e.hsv[1] } else { sat }, v];
         if let Some(i) = e.editando {
             if let Some(p) = e.pal.get_mut(i) {
                 p.0 = c;
             }
         }
     });
+}
+
+/// Cambia el color desde un selector HSV: se guarda el HSV tal cual para que el tono no salte en grises.
+fn poner_hsv(h: f64, sat: f64, v: f64) {
+    let c = color::hsv_a_color(h, sat, v);
+    poner_color(c);
+    estado(|e| e.hsv = [h.rem_euclid(360.0), sat.clamp(0.0, 1.0), v.clamp(0.0, 1.0)]);
 }
 
 fn añadir(cs: &[Color]) -> usize {
@@ -695,22 +758,72 @@ fn al_elegir_para_paleta(r: Option<[u8; 3]>) {
     refrescar();
 }
 
+/// Arrastre dentro del campo, según el selector elegido.
+fn mover_campo(x: f64, y: f64) {
+    let (x, y) = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
+    let (sel, hsv, arr) = estado(|e| (e.selector, e.hsv, e.arrastre));
+    match sel {
+        0 => poner_hsv(hsv[0], x, 1.0 - y),
+        1 => {
+            if arr == 1 {
+                poner_hsv(color::tono_en_punto([x, y]), hsv[1], hsv[2]);
+            } else {
+                let [s, v] = color::sv_en_triangulo(hsv[0], [x, y]);
+                poner_hsv(hsv[0], s, v);
+            }
+        }
+        2 => {
+            let [h, s] = color::hs_en_rueda([x, y]);
+            poner_hsv(h, s, hsv[2]);
+        }
+        _ => {
+            let mut c = estado(|e| e.col);
+            c.c = x * color::CROMA_CAMPO;
+            c.l = 1.0 - y;
+            poner_color(c);
+        }
+    }
+    refrescar_sin_hex_y_texto();
+}
+
 // ---------- conexión de la ventana ----------
 fn conectar(w: &EditorWindow) {
     w.on_copiar(|t| copiar(&t));
     w.on_cuentagotas(|| cuentagotas_a(al_elegir_color));
-    w.on_campo_mover(|x, y| {
-        let (x, y) = (x.clamp(0.0, 1.0) as f64, y.clamp(0.0, 1.0) as f64);
-        let mut c = estado(|e| e.col);
-        c.c = x * color::CROMA_CAMPO;
-        c.l = 1.0 - y;
-        poner_color(c);
-        refrescar_sin_hex_y_texto();
+    w.on_selector_elegir(|i| {
+        estado(|e| {
+            e.selector = (i as usize).min(3);
+            e.campo_clave = (99, 0);
+        });
+        refrescar();
+        guardar();
     });
+    w.on_campo_pulsar(|x, y| {
+        // en el triángulo, lo que se arrastra depende de dónde se pulse: anillo (tono) o triángulo
+        let region = estado(|e| {
+            if e.selector == 1 {
+                let d = ((x as f64 - 0.5).powi(2) + (y as f64 - 0.5).powi(2)).sqrt();
+                if d >= color::triangulo(e.hsv[0]).r_int { 1 } else { 2 }
+            } else {
+                0
+            }
+        });
+        estado(|e| e.arrastre = region);
+        mover_campo(x as f64, y as f64);
+    });
+    w.on_campo_mover(|x, y| mover_campo(x as f64, y as f64));
     w.on_tono_mover(|x| {
-        let mut c = estado(|e| e.col);
-        c.h = (x.clamp(0.0, 1.0) as f64) * 360.0;
-        poner_color(c);
+        let x = x.clamp(0.0, 1.0) as f64;
+        let (sel, hsv) = estado(|e| (e.selector, e.hsv));
+        match sel {
+            2 => poner_hsv(hsv[0], hsv[1], x),
+            3 => {
+                let mut c = estado(|e| e.col);
+                c.h = x * 360.0;
+                poner_color(c);
+            }
+            _ => poner_hsv(x * 360.0, hsv[1], hsv[2]),
+        }
         refrescar_sin_hex_y_texto();
     });
     w.on_hex_editado(|t| {

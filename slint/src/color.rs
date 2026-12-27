@@ -414,6 +414,211 @@ pub fn posicion_en_campo(c: &Color) -> (f64, f64) {
     ((c.c / CROMA_CAMPO).clamp(0.0, 1.0), (1.0 - c.l).clamp(0.0, 1.0))
 }
 
+
+// ---------- selectores clásicos: cuadrado, triángulo y rueda (HSV) ----------
+
+/// HSV (h en grados, s y v de 0 a 1) → sRGB 0..1.
+pub fn hsv_rgb(h: f64, s: f64, v: f64) -> [f64; 3] {
+    let h = h.rem_euclid(360.0) / 60.0;
+    let (i, f) = (h.floor() as i32 % 6, h - h.floor());
+    let (p, q, t) = (v * (1.0 - s), v * (1.0 - s * f), v * (1.0 - s * (1.0 - f)));
+    match i {
+        0 => [v, t, p],
+        1 => [q, v, p],
+        2 => [p, v, t],
+        3 => [p, q, v],
+        4 => [t, p, v],
+        _ => [v, p, q],
+    }
+}
+
+pub fn hsv_a_color(h: f64, s: f64, v: f64) -> Color {
+    let [r, g, b] = hsv_rgb(h, s.clamp(0.0, 1.0), v.clamp(0.0, 1.0));
+    from_srgb(r, g, b)
+}
+
+/// Color → HSV (con el recorte a sRGB).
+pub fn color_a_hsv(c: &Color) -> [f64; 3] {
+    let [r, g, b] = to_srgb(c.l, c.c, c.h);
+    let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+    let d = mx - mn;
+    let h = if d < 1e-9 {
+        0.0
+    } else if mx == r {
+        60.0 * ((g - b) / d).rem_euclid(6.0)
+    } else if mx == g {
+        60.0 * ((b - r) / d + 2.0)
+    } else {
+        60.0 * ((r - g) / d + 4.0)
+    };
+    [h, if mx <= 1e-9 { 0.0 } else { d / mx }, mx]
+}
+
+fn px8(c: [f64; 3], a: f64) -> [u8; 4] {
+    let q = |x: f64| (l2s(x.clamp(0.0, 1.0)) * 255.0).round() as u8;
+    [q(c[0]), q(c[1]), q(c[2]), (a.clamp(0.0, 1.0) * 255.0).round() as u8]
+}
+
+/// Cuadrado: saturación (horizontal) y valor (vertical, arriba = más claro) para un tono.
+pub fn pintar_cuadrado(h: f64, n: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(n * n * 4);
+    for y in 0..n {
+        let v = 1.0 - (y as f64 + 0.5) / n as f64;
+        for x in 0..n {
+            let s = (x as f64 + 0.5) / n as f64;
+            out.extend_from_slice(&px8(hsv_rgb_lin(h, s, v), 1.0));
+        }
+    }
+    out
+}
+
+/// Igual que hsv_rgb, pero en lineal (las funciones de dibujo convierten a sRGB al final).
+fn hsv_rgb_lin(h: f64, s: f64, v: f64) -> [f64; 3] {
+    hsv_rgb(h, s, v).map(s2l)
+}
+
+/// Barra de tonos HSV (los colores puros del arco iris).
+pub fn pintar_barra_hsv(w: usize, hh: usize) -> Vec<u8> {
+    let fila: Vec<u8> = (0..w).flat_map(|x| px8(hsv_rgb_lin(x as f64 / (w - 1) as f64 * 360.0, 1.0, 1.0), 1.0)).collect();
+    (0..hh).flat_map(|_| fila.clone()).collect()
+}
+
+/// Barra de valor (negro → color) para un tono y una saturación.
+pub fn pintar_barra_valor(h: f64, s: f64, w: usize, hh: usize) -> Vec<u8> {
+    let fila: Vec<u8> = (0..w).flat_map(|x| px8(hsv_rgb_lin(h, s, x as f64 / (w - 1) as f64), 1.0)).collect();
+    (0..hh).flat_map(|_| fila.clone()).collect()
+}
+
+/// Rueda: tono por el ángulo (0° a la derecha, en sentido contrario al reloj) y saturación por el radio.
+pub fn pintar_rueda(v: f64, n: usize) -> Vec<u8> {
+    let (c, r) = (n as f64 / 2.0, n as f64 / 2.0 - 2.0);
+    let mut out = Vec::with_capacity(n * n * 4);
+    for y in 0..n {
+        for x in 0..n {
+            let (dx, dy) = (x as f64 + 0.5 - c, -(y as f64 + 0.5 - c));
+            let d = (dx * dx + dy * dy).sqrt();
+            let a = (r + 0.5 - d).clamp(0.0, 1.0);
+            if a <= 0.0 {
+                out.extend_from_slice(&[0, 0, 0, 0]);
+            } else {
+                let h = dy.atan2(dx).to_degrees().rem_euclid(360.0);
+                out.extend_from_slice(&px8(hsv_rgb_lin(h, (d / r).min(1.0), v), a));
+            }
+        }
+    }
+    out
+}
+
+/// Geometría del triángulo con anillo (en 0..1 del lienzo): centro, radio exterior e interior del anillo y los tres vértices
+/// (tono puro, blanco, negro) para un tono dado.
+pub struct Triangulo {
+    pub r_ext: f64,
+    pub r_int: f64,
+    pub v: [[f64; 2]; 3],
+}
+
+pub fn triangulo(h: f64) -> Triangulo {
+    let (r_ext, r_int) = (0.5 - 0.006, 0.5 - 0.006 - 0.085);
+    let rt = r_int - 0.012;
+    let vert = |g: f64| {
+        let a = (h + g).to_radians();
+        [0.5 + rt * a.cos(), 0.5 - rt * a.sin()]
+    };
+    Triangulo { r_ext, r_int, v: [vert(0.0), vert(120.0), vert(240.0)] }
+}
+
+fn baricentro(p: [f64; 2], t: &Triangulo) -> [f64; 3] {
+    let [a, b, c] = t.v;
+    let d = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1]);
+    let w0 = ((b[1] - c[1]) * (p[0] - c[0]) + (c[0] - b[0]) * (p[1] - c[1])) / d;
+    let w1 = ((c[1] - a[1]) * (p[0] - c[0]) + (a[0] - c[0]) * (p[1] - c[1])) / d;
+    [w0, w1, 1.0 - w0 - w1]
+}
+
+/// Anillo de tonos con el triángulo (saturación × valor) girado hasta el tono actual.
+pub fn pintar_triangulo(h: f64, n: usize) -> Vec<u8> {
+    let t = triangulo(h);
+    let nf = n as f64;
+    let mut out = Vec::with_capacity(n * n * 4);
+    // distancia (en píxeles) hacia dentro del lado más cercano
+    let lados = [(0usize, 1usize), (1, 2), (2, 0)];
+    for y in 0..n {
+        for x in 0..n {
+            let p = [(x as f64 + 0.5) / nf, (y as f64 + 0.5) / nf];
+            let (dx, dy) = (p[0] - 0.5, p[1] - 0.5);
+            let d = (dx * dx + dy * dy).sqrt();
+            let a_anillo = ((t.r_ext - d) * nf + 0.5).clamp(0.0, 1.0).min(((d - t.r_int) * nf + 0.5).clamp(0.0, 1.0));
+            if a_anillo > 0.0 {
+                let hh = (-dy).atan2(dx).to_degrees().rem_euclid(360.0);
+                out.extend_from_slice(&px8(hsv_rgb_lin(hh, 1.0, 1.0), a_anillo));
+                continue;
+            }
+            // dentro del triángulo (con borde suave)
+            let mut dist = f64::MAX;
+            for (i, j) in lados {
+                let (a, b) = (t.v[i], t.v[j]);
+                let (ex, ey) = (b[0] - a[0], b[1] - a[1]);
+                let l = (ex * ex + ey * ey).sqrt();
+                // la tercera esquina queda a la izquierda/derecha según el orden: se usa el signo respecto al centro
+                let signo = if (ex * (0.5 - a[1]) - ey * (0.5 - a[0])).is_sign_positive() { 1.0 } else { -1.0 };
+                let dd = signo * (ex * (p[1] - a[1]) - ey * (p[0] - a[0])) / l;
+                dist = dist.min(dd);
+            }
+            let a = (dist * nf + 0.5).clamp(0.0, 1.0);
+            if a <= 0.0 {
+                out.extend_from_slice(&[0, 0, 0, 0]);
+            } else {
+                let [s, v] = sv_en_triangulo(h, p);
+                out.extend_from_slice(&px8(hsv_rgb_lin(h, s, v), a));
+            }
+        }
+    }
+    out
+}
+
+/// Saturación y valor de un punto (0..1 del lienzo) dentro del triángulo; fuera se lleva al borde más cercano.
+pub fn sv_en_triangulo(h: f64, p: [f64; 2]) -> [f64; 2] {
+    let t = triangulo(h);
+    let w = baricentro(p, &t).map(|x| x.max(0.0));
+    let suma = (w[0] + w[1] + w[2]).max(1e-9);
+    let (wh, ww, _) = (w[0] / suma, w[1] / suma, w[2] / suma);
+    let v = wh + ww;
+    [if v < 1e-9 { 0.0 } else { (wh / v).clamp(0.0, 1.0) }, v.clamp(0.0, 1.0)]
+}
+
+/// Posición (0..1 del lienzo) de un color HSV dentro del triángulo.
+pub fn punto_en_triangulo(h: f64, s: f64, v: f64) -> [f64; 2] {
+    let t = triangulo(h);
+    let w = [s * v, (1.0 - s) * v, 1.0 - v];
+    [0, 1].map(|k| w[0] * t.v[0][k] + w[1] * t.v[1][k] + w[2] * t.v[2][k])
+}
+
+/// Posición en el anillo de tonos.
+pub fn punto_en_anillo(h: f64) -> [f64; 2] {
+    let t = triangulo(h);
+    let r = (t.r_ext + t.r_int) / 2.0;
+    let a = h.to_radians();
+    [0.5 + r * a.cos(), 0.5 - r * a.sin()]
+}
+
+/// Tono según el ángulo de un punto (0..1 del lienzo) respecto al centro.
+pub fn tono_en_punto(p: [f64; 2]) -> f64 {
+    (-(p[1] - 0.5)).atan2(p[0] - 0.5).to_degrees().rem_euclid(360.0)
+}
+
+/// Rueda: (tono, saturación) de un punto (0..1 del lienzo).
+pub fn hs_en_rueda(p: [f64; 2]) -> [f64; 2] {
+    let (dx, dy) = (p[0] - 0.5, p[1] - 0.5);
+    let r = 0.5 - 2.0 / 340.0;
+    [tono_en_punto(p), ((dx * dx + dy * dy).sqrt() / r).min(1.0)]
+}
+
+pub fn punto_en_rueda(h: f64, s: f64) -> [f64; 2] {
+    let r = (0.5 - 2.0 / 340.0) * s;
+    let a = h.to_radians();
+    [0.5 + r * a.cos(), 0.5 - r * a.sin()]
+}
+
 /// Generador pseudoaleatorio pequeño (xorshift64*); basta para barajar paletas.
 pub struct Azar(u64);
 impl Azar {
@@ -1014,5 +1219,48 @@ mod tests_vision {
         assert!(asignar_roles(&[], false, [None; 3]).is_none());
         assert_eq!(comprobar_roles(&c).len(), 3);
         assert!(asignar_roles(&pal[..1], false, [None; 3]).is_some());
+    }
+}
+
+#[cfg(test)]
+mod tests_selectores {
+    use super::*;
+
+    #[test]
+    fn hsv_ida_y_vuelta() {
+        for (h, sat, v) in [(200.0, 0.7, 0.9), (30.0, 1.0, 1.0), (300.0, 0.2, 0.5)] {
+            let c = hsv_a_color(h, sat, v);
+            let [h2, s2, v2] = color_a_hsv(&c);
+            assert!((h - h2).abs() < 0.5 && (sat - s2).abs() < 0.01 && (v - v2).abs() < 0.01, "{h} {sat} {v} -> {h2} {s2} {v2}");
+        }
+    }
+    #[test]
+    fn triangulo_ida_y_vuelta() {
+        for (h, sat, v) in [(10.0, 0.5, 0.5), (200.0, 0.9, 0.8), (320.0, 0.1, 0.95)] {
+            let p = punto_en_triangulo(h, sat, v);
+            let [s2, v2] = sv_en_triangulo(h, p);
+            assert!((sat - s2).abs() < 1e-6 && (v - v2).abs() < 1e-6);
+        }
+    }
+    #[test]
+    fn vertices_del_triangulo() {
+        let p = punto_en_triangulo(90.0, 1.0, 1.0); // tono puro
+        let t = triangulo(90.0);
+        assert!((p[0] - t.v[0][0]).abs() < 1e-9 && (p[1] - t.v[0][1]).abs() < 1e-9);
+        let b = punto_en_triangulo(90.0, 0.0, 0.0); // negro
+        assert!((b[0] - t.v[2][0]).abs() < 1e-9);
+    }
+    #[test]
+    fn rueda_y_anillo() {
+        let p = punto_en_rueda(120.0, 0.5);
+        let [h, s] = hs_en_rueda(p);
+        assert!((h - 120.0).abs() < 1e-6 && (s - 0.5).abs() < 0.02);
+        assert!((tono_en_punto(punto_en_anillo(250.0)) - 250.0).abs() < 1e-6);
+    }
+    #[test]
+    fn imagenes_con_el_tamano_justo() {
+        assert_eq!(pintar_cuadrado(10.0, 8).len(), 8 * 8 * 4);
+        assert_eq!(pintar_triangulo(10.0, 16).len(), 16 * 16 * 4);
+        assert_eq!(pintar_rueda(1.0, 16).len(), 16 * 16 * 4);
     }
 }

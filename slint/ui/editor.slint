@@ -168,6 +168,11 @@ export component EditorWindow inherits Window {
     in property <float> campo-x;
     in property <float> campo-y;
     in property <float> tono-x;
+    in property <int> selector: 0;
+    in property <bool> anillo-visible: false;
+    in property <float> anillo-x;
+    in property <float> anillo-y;
+    in property <bool> barra-visible: true;
     in property <color> color-actual: #3186e9;
     in property <color> texto-sobre: #ffffff;
     in-out property <string> hex-texto: "#3186e9";
@@ -245,6 +250,8 @@ export component EditorWindow inherits Window {
     callback cuentagotas();
     callback campo-mover(float, float);
     callback tono-mover(float);
+    callback campo-pulsar(float, float);
+    callback selector-elegir(int);
     callback hex-editado(string);
     callback copiar(string);
     callback derivado-elegir(int, int);
@@ -340,6 +347,7 @@ export component EditorWindow inherits Window {
                         VerticalLayout {
                             width: 340px;
                             spacing: 12px;
+                            Segmentos { opciones: ["Cuadrado", "Triángulo", "Rueda", "OKLCH"]; actual: root.selector; elegir(i) => { root.selector-elegir(i); } }
                             Rectangle {
                                 height: 340px;
                                 border-radius: 6px;
@@ -355,9 +363,19 @@ export component EditorWindow inherits Window {
                                     background: root.color-actual;
                                     Rectangle { x: -1px; y: -1px; width: parent.width + 2px; height: parent.height + 2px; border-radius: 10px; border-width: 1px; border-color: #00000088; }
                                 }
+                                // marcador del tono sobre el anillo (selector Triángulo)
+                                if root.anillo-visible: Rectangle {
+                                    x: root.anillo-x * parent.width - 7px;
+                                    y: root.anillo-y * parent.height - 7px;
+                                    width: 14px; height: 14px; border-radius: 7px;
+                                    border-width: 2px; border-color: #ffffff;
+                                    Rectangle { x: -1px; y: -1px; width: parent.width + 2px; height: parent.height + 2px; border-radius: 8px; border-width: 1px; border-color: #00000088; }
+                                }
                                 TouchArea {
                                     pointer-event(e) => {
-                                        if (e.kind == PointerEventKind.down || (e.kind == PointerEventKind.move && self.pressed)) {
+                                        if (e.kind == PointerEventKind.down) {
+                                            root.campo-pulsar(self.mouse-x / self.width, self.mouse-y / self.height);
+                                        } else if (e.kind == PointerEventKind.move && self.pressed) {
                                             root.campo-mover(self.mouse-x / self.width, self.mouse-y / self.height);
                                         }
                                     }
@@ -367,6 +385,7 @@ export component EditorWindow inherits Window {
                                 height: 22px;
                                 border-radius: 4px;
                                 clip: true;
+                                visible: root.barra-visible;
                                 Image { source: root.barra-tono; width: parent.width; height: parent.height; image-rendering: smooth; }
                                 Rectangle {
                                     x: root.tono-x * parent.width - 3px; width: 6px; height: parent.height;
