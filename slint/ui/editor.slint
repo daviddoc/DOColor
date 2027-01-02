@@ -108,17 +108,36 @@ component Candado inherits Rectangle {
 }
 
 component Tira inherits Rectangle {
-    // fila de muestras pequeñas: un clic elige el color
+    // fila de muestras pequeñas: un clic elige el color; al pasar el ratón aparece su código y un clic en él lo copia
     in property <[Muestra]> colores;
     callback elegir(int);
+    callback copiar(string);
+    property <int> sobre: 0;
+    property <bool> encima: false;
     height: 30px;
     border-radius: 4px;
     clip: true;
     HorizontalLayout {
         for m[j] in root.colores: Rectangle {
             background: m.color;
-            TouchArea { clicked => { root.elegir(j); } }
+            ta := TouchArea {
+                changed has-hover => { if self.has-hover { root.sobre = j; root.encima = true; } else { root.encima = false; } }
+                clicked => { root.elegir(j); }
+            }
         }
+    }
+    chip := Rectangle {
+        visible: (root.encima || cta.has-hover) && root.sobre < root.colores.length;
+        width: 64px; height: 22px;
+        x: max(0px, min(root.width - self.width, (root.sobre + 0.5) * root.width / root.colores.length - self.width / 2));
+        y: (root.height - self.height) / 2;
+        border-radius: 4px;
+        background: cta.has-hover ? #000000f0 : #000000c8;
+        Text {
+            text: root.sobre < root.colores.length ? root.colores[root.sobre].hex : ""; color: #ffffff; font-family: Tema.mono; font-size: 11px; font-weight: 700;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+        cta := TouchArea { clicked => { if root.sobre < root.colores.length { root.copiar(root.colores[root.sobre].hex); } } }
     }
 }
 
@@ -473,7 +492,7 @@ export component EditorWindow inherits Window {
                         height: 26px;
                         spacing: 10px;
                         Text { text: "Derivados de este color"; color: Tema.texto; font-size: 15px; font-weight: 700; vertical-alignment: center; }
-                        Text { text: "clic en una muestra para elegirla · + la añade a la paleta"; color: Tema.texto-2; font-size: 12px; vertical-alignment: center; }
+                        Text { text: "clic en una muestra para elegirla · clic en su código para copiarlo · + la añade a la paleta"; color: Tema.texto-2; font-size: 12px; vertical-alignment: center; }
                         Rectangle { }
                         if root.editando >= 0: Boton {
                             texto: "Terminar de editar el color " + (root.editando + 1);
@@ -491,7 +510,7 @@ export component EditorWindow inherits Window {
                                 spacing: 8px;
                                 height: 32px;
                                 Text { text: d.nombre; width: 150px; color: Tema.texto-2; font-size: 12px; vertical-alignment: center; overflow: elide; }
-                                Tira { colores: d.colores; elegir(j) => { root.derivado-elegir(i, j); } }
+                                Tira { colores: d.colores; elegir(j) => { root.derivado-elegir(i, j); } copiar(v) => { root.copiar(v); } }
                                 Rectangle {
                                     width: 26px; height: 26px; border-radius: 13px;
                                     background: da.has-hover ? Tema.panel-alto : transparent;

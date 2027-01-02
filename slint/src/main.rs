@@ -70,14 +70,15 @@ fn main() {
     }
 
     desktop::asegurar_entrada();
-    #[cfg(target_os = "linux")]
-    let _ = slint::set_xdg_app_id("es.doc.docolor");
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
         .with_winit_window_attributes_hook(picker::atributos_ventana)
         .select()
         .expect("no se pudo iniciar la interfaz");
+    // el nombre de aplicación (app_id) solo se puede fijar cuando la interfaz ya existe; KDE lo usa para el icono
+    #[cfg(target_os = "linux")]
+    let _ = slint::set_xdg_app_id("es.doc.docolor");
 
     ipc::escuchar(|orden| match orden.as_str() {
         "pick" => ejecutar(Orden::Elegir),
